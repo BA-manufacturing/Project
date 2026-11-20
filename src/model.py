@@ -21,6 +21,7 @@ from .paths import ARTIFACTS
 CONFIGS = {
     "elec_04": dict(fg_thr=12),      # 20 이면 어두운 결함 2장이 마스크 밖으로 잘림
     "elec_05": dict(fg_thr=12),
+    "groc_01": dict(color=4),        # 검게 변한 콩(black bean, take-all). AUROC 0.486 -> 0.725
 }
 
 
@@ -46,6 +47,12 @@ def foreground(images, thr):
     return fg
 
 
+def mean_color(images, fg):
+    """물체 영역의 평균 RGB. (n, 3)"""
+    c = pool(np.asarray(images, np.float32), 8) * fg[..., None]
+    return c.sum((1, 2)) / fg.sum((1, 2))[:, None]
+
+
 class Model:
     """패치 최근접 이웃.
 
@@ -55,12 +62,14 @@ class Model:
         sigma: 이상 맵 블러 세기. 작을수록 좁은 결함이 덜 깎이고 잡음이 늘어남.
         fg_thr: 전경 마스크 밝기 임계값(0~255). None 이면 마스크를 끔.
         aug: 정상 이미지의 회전·뒤집기 사본 8가지를 뱅크에 넣음. 방향이 자유로운 물체에만.
+        color: 물체 전체의 평균색이 정상 범위에서 벗어난 정도를 맵에 더하는 가중치. 0 이면 끔.
+            물체 전체가 변색된 결함(검게 변한 콩 등)용. 패치 특징은 색·밝기에 둔감해서 이런 결함을 못 봄.
     """
 
     threshold = None
 
-    def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, seed=0):
-        self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, seed=seed)
+    def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, color=0, seed=0):
+        self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, color=color, seed=seed)
         self.__dict__.update(self.cfg)
         self.net = resnet()
 
@@ -73,12 +82,16 @@ class Model:
                      for k in range(4) for fl in (False, True)]
         step = 100
         per = 5 * self.bank_size // (len(views) * -(-len(images) // step)) + 1   # 묶음당 뽑을 칸 수
-        cand = []
+        cand, colors = [], []
         for i in range(0, len(images), step):
             for v in views:
                 x = np.ascontiguousarray(v(images[i:i + step]))
-                flat = cnn_features(self.net, x)[foreground(x, self.fg_thr)]     # 전경 칸만
+                fg = foreground(x, self.fg_thr)
+                colors.append(mean_color(x, fg))
+                flat = cnn_features(self.net, x)[fg]                             # 전경 칸만
                 cand.append(flat[rng.choice(len(flat), min(per, len(flat)), replace=False)])
+        colors = np.concatenate(colors)               # 정상 물체의 평균색 분포
+        self.c_mu, self.c_inv = colors.mean(0), np.linalg.inv(np.cov(colors.T) + 1e-3 * np.eye(3))
         flat = np.concatenate(cand)                   # 뱅크 크기의 약 5배 후보
         # 특징마다 단위가 달라서 정상 기준으로 표준화함
         self.mu, self.sd = flat.mean(0), flat.std(0) + 1e-6
@@ -105,7 +118,12 @@ class Model:
         f = ((cnn_features(self.net, images) - self.mu) / self.sd).astype(np.float32)
         n, h, w, d = f.shape
         grid = self._nearest(f.reshape(-1, d)).reshape(n, h, w)
-        grid = grid * foreground(images, self.fg_thr)     # 배경 칸은 0
+        fg = foreground(images, self.fg_thr)
+        grid = grid * fg                                  # 배경 칸은 0
+        if self.color:                                    # 평균색이 정상에서 벗어난 만큼 물체 전체를 올림
+            d = mean_color(images, fg) - self.c_mu
+            far = np.sqrt(np.maximum(np.einsum("ni,ij,nj->n", d, self.c_inv, d), 0))
+            grid = grid + self.color * far[:, None, None] * fg
         return blur(upsample(grid), sigma=self.sigma)
 
     def score(self, images):
@@ -120,7 +138,7 @@ class Model:
     def save(self, folder):
         folder.mkdir(parents=True, exist_ok=True)
         np.savez(folder / "model.npz", mu=self.mu, sd=self.sd, bank=self.bank,
-                 config=json.dumps(self.cfg))
+                 c_mu=self.c_mu, c_inv=self.c_inv, config=json.dumps(self.cfg))
         # 다시 학습하면 점수 눈금이 바뀌므로 옛 임계값은 지움
         (folder / "threshold.txt").unlink(missing_ok=True)
 
@@ -128,7 +146,7 @@ class Model:
     def load(cls, folder):
         z = np.load(folder / "model.npz")
         m = cls(**json.loads(str(z["config"])))
-        m.mu, m.sd = z["mu"], z["sd"]
+        m.mu, m.sd, m.c_mu, m.c_inv = z["mu"], z["sd"], z["c_mu"], z["c_inv"]
         m._set_bank(z["bank"])
         thr = folder / "threshold.txt"
         if thr.exists():
