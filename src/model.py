@@ -182,7 +182,11 @@ class Model:
     def load(cls, folder):
         z = np.load(folder / "model.npz")
         m = cls(**json.loads(str(z["config"])))
-        m.mu, m.sd, m.gbank, m.gunit = z["mu"], z["sd"], z["gbank"], float(z["gunit"])
+        m.mu, m.sd = z["mu"], z["sd"]
+        if "gbank" in z.files:
+            m.gbank, m.gunit = z["gbank"], float(z["gunit"])
+        elif m.glob:                                  # glob 이 생기기 전에 학습한 파일
+            raise ValueError(f"{folder} 는 glob 없이 학습한 파일임. 다시 학습할 것")
         m._set_bank(z["bank"])
         thr = folder / "threshold.txt"
         if thr.exists():
