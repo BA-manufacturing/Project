@@ -24,8 +24,11 @@ CONFIGS = {
     # glob: 물체 전체가 이상한 결함(변색, 쭈글쭈글함, 넓은 갈라짐). AUROC / AUPRO 전 -> 후
     "agri_01": dict(glob=20),        # 0.743 / 0.686 -> 0.845 / 0.691
     "agri_02": dict(glob=40),        # 0.686 / 0.675 -> 0.903 / 0.713
-    "groc_01": dict(glob=40),        # 0.486 / 0.516 -> 0.859 / 0.716
+    "agri_03": dict(glob=20),        # 0.880 / 0.759 -> 0.956 / 0.800
+    "agri_04": dict(glob=20),        # 0.838 / 0.750 -> 0.896 / 0.779
+    "groc_01": dict(glob=80),        # 0.486 / 0.516 -> 0.890 / 0.704
     "groc_02": dict(glob=20),        # 0.801 / 0.691 -> 0.847 / 0.757
+    "med_04": dict(glob=40),         # 0.856 / 0.643 -> 0.958 / 0.807
 }
 
 
@@ -60,6 +63,24 @@ def nearest(q, bank, skip=0):
     return np.sqrt(np.maximum(np.sort(d, axis=1)[:, skip], 0))
 
 
+def farthest_first(x, n, rng):
+    """서로 가장 먼 행을 차례로 n개 고름 (PatchCore 의 coreset). 고른 행 번호를 돌려줌.
+
+    무작위로 뽑으면 흔한 칸이 뱅크를 채우고 드문 정상 칸(테두리, 사진 경계)이 빠짐.
+    이미 고른 것과 가장 다른 칸을 고르면 드문 칸이 반드시 들어감.
+    """
+    p = x @ (rng.standard_normal((x.shape[1], 64)) / 8).astype(np.float32)   # 거리 계산만 싸게 (무작위 사영)
+    sq = (p ** 2).sum(1)
+    picked = [int(rng.integers(len(x)))]
+    d = np.full(len(x), np.inf, np.float32)           # 각 행에서 고른 행들까지의 최소 거리(제곱)
+    for _ in range(n - 1):
+        i = picked[-1]
+        d = np.minimum(d, sq + sq[i] - 2 * (p @ p[i]))
+        d[i] = -np.inf                                # 고른 행은 다시 고르지 않음
+        picked.append(int(d.argmax()))
+    return np.array(picked)
+
+
 class Model:
     """패치 최근접 이웃.
 
@@ -69,6 +90,8 @@ class Model:
         sigma: 이상 맵 블러 세기. 작을수록 좁은 결함이 덜 깎이고 잡음이 늘어남.
         fg_thr: 전경 마스크 밝기 임계값(0~255). None 이면 마스크를 끔.
         aug: 정상 이미지의 회전·뒤집기 사본 8가지를 뱅크에 넣음. 방향이 자유로운 물체에만.
+        coreset: 뱅크를 무작위 대신 서로 가장 먼 칸부터 고름. 학습이 몇 분 느려짐.
+            정상인데 드문 자리(테두리, 사진 경계에 닿은 곳)가 오탐될 때.
         glob: 사진 전체 특징(layer3 을 사진 한 장으로 평균)이 정상 사진들에서 벗어난 정도를
             물체 영역 맵 전체에 더하는 가중치. 0 이면 끔. 칸 하나만 봐서는 정상과 구별되지 않는
             결함(전체 변색, 쭈글쭈글함, 넓은 갈라짐)용. 크면 이미지 점수는 오르고 위치 구분은 흐려짐.
@@ -76,8 +99,9 @@ class Model:
 
     threshold = None
 
-    def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, glob=0, seed=0):
-        self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, glob=glob, seed=seed)
+    def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0):
+        self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, coreset=coreset,
+                        glob=glob, seed=seed)
         self.__dict__.update(self.cfg)
         self.net = resnet()
 
@@ -104,8 +128,10 @@ class Model:
         # 특징마다 단위가 달라서 정상 기준으로 표준화함
         self.mu, self.sd = flat.mean(0), flat.std(0) + 1e-6
         flat = (flat - self.mu) / self.sd
-        keep = rng.choice(len(flat), min(self.bank_size, len(flat)), replace=False)
-        self._set_bank(flat[keep].astype(np.float32))
+        n = min(self.bank_size, len(flat))
+        flat = flat.astype(np.float32)
+        keep = farthest_first(flat, n, rng) if self.coreset else rng.choice(len(flat), n, replace=False)
+        self._set_bank(flat[keep])
         # 사진 전체 특징: 정상 사진 한 장이 한 행. 단위는 정상끼리의 보통 거리(자기 자신 제외)
         self.gbank = ((np.concatenate(whole) - self.mu[L3:]) / self.sd[L3:]).astype(np.float32)
         self.gunit = float(np.median(nearest(self.gbank, self.gbank, skip=1)))
