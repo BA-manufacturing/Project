@@ -13,7 +13,7 @@ import json
 
 import numpy as np
 
-from .features import blur, cnn_features, pool, resnet, upsample
+from .features import blur, cnn_features, dino, dino_features, pool, resnet, upsample
 from .paths import ARTIFACTS
 
 # 카테고리별 옵션. 각자 자기 카테고리 줄만 고칠 것. 없는 카테고리는 Model 의 기본값을 씀.
@@ -32,7 +32,11 @@ CONFIGS = {
 }
 
 
-L3 = 128      # cnn_features 는 layer2(128) + layer3(256) 순서로 붙임. 이 뒤가 layer3
+# 백본마다: 네트워크, 특징 함수, 사진 전체 특징(glob)에 쓸 차원이 시작하는 곳
+BACKBONES = {
+    "resnet18": (resnet, cnn_features, 128),     # layer2(128) + layer3(256). glob 은 layer3 만
+    "dino": (dino, dino_features, 0),            # 마지막 층 384. glob 도 같은 특징
+}
 
 
 def foreground(images, thr):
@@ -92,18 +96,23 @@ class Model:
         aug: 정상 이미지의 회전·뒤집기 사본 8가지를 뱅크에 넣음. 방향이 자유로운 물체에만.
         coreset: 뱅크를 무작위 대신 서로 가장 먼 칸부터 고름. 학습이 몇 분 느려짐.
             정상인데 드문 자리(테두리, 사진 경계에 닿은 곳)가 오탐될 때.
-        glob: 사진 전체 특징(layer3 을 사진 한 장으로 평균)이 정상 사진들에서 벗어난 정도를
+        backbone: "resnet18" 또는 "dino" (DINOv2 ViT-S/14). dino 는 채점이 2~3배 느림.
+            칸 하나로는 정상과 닮아 보이는 결함이나 정상끼리 모습이 많이 다른 카테고리에서 나음.
+            glob 가중치의 눈금이 달라서 dino 에서는 0~10 범위로 다시 맞출 것.
+        glob: 사진 전체 특징(칸 특징을 사진 한 장으로 평균)이 정상 사진들에서 벗어난 정도를
             물체 영역 맵 전체에 더하는 가중치. 0 이면 끔. 칸 하나만 봐서는 정상과 구별되지 않는
             결함(전체 변색, 쭈글쭈글함, 넓은 갈라짐)용. 크면 이미지 점수는 오르고 위치 구분은 흐려짐.
     """
 
     threshold = None
 
-    def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0):
+    def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0,
+                 backbone="resnet18"):
         self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, coreset=coreset,
-                        glob=glob, seed=seed)
+                        glob=glob, seed=seed, backbone=backbone)
         self.__dict__.update(self.cfg)
-        self.net = resnet()
+        net, self.feat, self.l3 = BACKBONES[backbone]
+        self.net = net()
 
     def fit(self, images):
         """정상 이미지 (n, 256, 256, 3) uint8 로 학습. 메모리 때문에 100장씩 나눠 처리함."""
@@ -119,9 +128,9 @@ class Model:
             for v in views:
                 x = np.ascontiguousarray(v(images[i:i + step]))
                 fg = foreground(x, self.fg_thr)
-                f = cnn_features(self.net, x)
+                f = self.feat(self.net, x)
                 if v is views[0]:                     # 사진 전체 특징은 원본 방향만
-                    whole.append(f[..., L3:].mean((1, 2)))
+                    whole.append(f[..., self.l3:].mean((1, 2)))
                 flat = f[fg]                          # 전경 칸만
                 cand.append(flat[rng.choice(len(flat), min(per, len(flat)), replace=False)])
         flat = np.concatenate(cand)                   # 뱅크 크기의 약 5배 후보
@@ -133,7 +142,7 @@ class Model:
         keep = farthest_first(flat, n, rng) if self.coreset else rng.choice(len(flat), n, replace=False)
         self._set_bank(flat[keep])
         # 사진 전체 특징: 정상 사진 한 장이 한 행. 단위는 정상끼리의 보통 거리(자기 자신 제외)
-        self.gbank = ((np.concatenate(whole) - self.mu[L3:]) / self.sd[L3:]).astype(np.float32)
+        self.gbank = ((np.concatenate(whole) - self.mu[self.l3:]) / self.sd[self.l3:]).astype(np.float32)
         self.gunit = float(np.median(nearest(self.gbank, self.gbank, skip=1)))
         return self
 
@@ -152,13 +161,13 @@ class Model:
 
     def score_map(self, images):
         """(n, 256, 256, 3) uint8 -> (n, 256, 256) float."""
-        f = ((cnn_features(self.net, images) - self.mu) / self.sd).astype(np.float32)
+        f = ((self.feat(self.net, images) - self.mu) / self.sd).astype(np.float32)
         n, h, w, d = f.shape
         grid = self._nearest(f.reshape(-1, d)).reshape(n, h, w)
         fg = foreground(images, self.fg_thr)
         grid = grid * fg                                  # 배경 칸은 0
         if self.glob:                                     # 사진 전체가 정상에서 벗어난 만큼 물체 전체를 올림
-            far = nearest(f[..., L3:].mean((1, 2)), self.gbank) / self.gunit
+            far = nearest(f[..., self.l3:].mean((1, 2)), self.gbank) / self.gunit
             grid = grid + self.glob * far[:, None, None] * fg
         return blur(upsample(grid), sigma=self.sigma)
 
