@@ -27,7 +27,7 @@ CONFIGS = {
     # color, glob_r18 가중치는 "정상 칸 거리의 보통 크기"의 0.25배, 0.4배로 잡은 것
     "agri_01": dict(backbone="dino", color=3.3, color_k=20),        # 0.851 / 0.685 -> 0.963 / 0.825
     "agri_02": dict(backbone="dino", glob_r18=5.8, color=3.6, color_k=20),   # 0.906 / 0.737 -> 0.982 / 0.838
-    "agri_04": dict(backbone="dino"),                               # 0.901 / 0.769 -> 0.971 / 0.834
+    "agri_04": dict(backbone="dino", color=3.4, color_k=20),        # 0.901 / 0.769 -> 0.988 / 0.871
     "groc_01": dict(backbone="dino", glob_r18=5.5, color=3.5),      # 0.889 / 0.722 -> 0.938 / 0.860
     "groc_02": dict(glob=20, hires=True),                           # 0.842 / 0.752 -> 0.875 / 0.773
     "groc_03": dict(backbone="dino", fg_thr=40, depth=True, color=3.7),   # 0.869 / 0.827 -> 0.903 / 0.918
