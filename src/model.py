@@ -29,7 +29,7 @@ CONFIGS = {
     "agri_02": dict(backbone="dino", glob_r18=5.8),                 # 0.906 / 0.737 -> 0.953 / 0.765
     "agri_04": dict(backbone="dino"),                               # 0.901 / 0.769 -> 0.971 / 0.834
     "groc_01": dict(backbone="dino", glob_r18=5.5, color=3.5),      # 0.889 / 0.722 -> 0.938 / 0.860
-    "groc_02": dict(glob=20, color=4.2),                            # 0.842 / 0.752 -> 0.845 / 0.783
+    "groc_02": dict(glob=20, hires=True),                           # 0.842 / 0.752 -> 0.875 / 0.773
     "groc_03": dict(backbone="dino", fg_thr=40, depth=True, color=3.7),   # 0.869 / 0.827 -> 0.903 / 0.918
     "med_02": dict(depth=True, color=2.8),                          # 0.986 / 0.954 -> 1.000 / 0.979
     "med_04": dict(backbone="dino", glob=3),                        # 0.956 / 0.815 -> 0.970 / 0.879
@@ -44,24 +44,24 @@ BACKBONES = {
 }
 
 
-def foreground(images, thr):
-    """(n, 256, 256, 3) uint8 -> (n, 32, 32) bool. 배경보다 밝은 칸이 물체.
+def foreground(images, thr, cell=8):
+    """(n, 256, 256, 3) uint8 -> (n, 32, 32) bool. 배경보다 밝은 칸이 물체. cell=4 면 (n, 64, 64).
 
     thr 가 None 이면 마스크를 쓰지 않음 (전부 True).
     """
     n = len(images)
     if thr is None:
-        return np.ones((n, 32, 32), bool)
+        return np.ones((n, 256 // cell, 256 // cell), bool)
     # shortcut: 어두운 배경을 가정한 고정 임계값, 배경이 밝은 카테고리는 fg_thr=None 으로 끌 것
     from scipy.ndimage import binary_dilation, label
 
     gray = np.asarray(images, np.float32).mean(axis=3, keepdims=True)
-    fg = pool(gray, 8)[..., 0] > thr                  # 8픽셀 칸 평균 밝기
+    fg = pool(gray, cell)[..., 0] > thr               # 칸 평균 밝기
     for i in range(n):                                # 사진마다 가장 큰 덩어리만 남김 (배경 반사광 제거)
         lab, k = label(fg[i])
         if k > 1:
             fg[i] = lab == np.bincount(lab.ravel())[1:].argmax() + 1
-    fg = binary_dilation(fg, structure=np.ones((1, 3, 3), bool))   # 한 칸 넓힘 (테두리, 싹·돌출)
+    fg = binary_dilation(fg, structure=np.ones((1, 3, 3), bool), iterations=8 // cell)   # 8픽셀 넓힘 (테두리, 싹·돌출)
     fg[fg.mean(axis=(1, 2)) < 0.10] = True            # 물체를 못 찾은 사진은 마스크 포기
     return fg
 
@@ -94,6 +94,11 @@ def color_cells(images):
     x = np.asarray(images, np.float32)
     g = x.mean(3, keepdims=True)
     return np.concatenate([pool(x, 4), np.sqrt(np.maximum(pool(g ** 2, 4) - pool(g, 4) ** 2, 0))], -1)
+
+
+def zoom2(images):
+    """(n, 256, 256, 3) -> (n, 512, 512, 3). 픽셀을 2x2 로 반복."""
+    return np.repeat(np.repeat(images, 2, 1), 2, 2)
 
 
 def farthest_first(x, n, rng):
@@ -137,15 +142,19 @@ class Model:
             작은 변색 결함용. 크면 정상의 색 얼룩이 오탐됨.
         depth: 칸 거리를 "테두리에서 몇 칸 안쪽인가"별 정상 거리로 나눔. 테두리 칸은 배경이 섞여
             점수가 낮게 눌리므로, 가장자리의 작은 결함을 놓칠 때.
+        hires: 사진을 2배로 키워 넣은 4픽셀 칸 거리를 8픽셀 칸 거리와 평균함 (resnet18 만).
+            칸보다 가는 결함(갈라진 선, 작은 구멍)이 칸 평균에 묻힐 때. 채점이 3~4배 느려짐.
     """
 
     threshold = None
-    EXTRA = ("prof", "cmu", "csd", "cbank", "cunit", "mu2", "sd2", "gbank2", "gunit2")
+    EXTRA = ("prof", "cmu", "csd", "cbank", "cunit", "mu2", "sd2", "gbank2", "gunit2", "mu_hi", "sd_hi", "bank_hi")
 
     def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0,
-                 backbone="resnet18", glob_r18=0, color=0, depth=False):
+                 backbone="resnet18", glob_r18=0, color=0, depth=False, hires=False):
+        if hires and backbone != "resnet18":
+            raise ValueError("hires 는 backbone='resnet18' 에서만 됨")
         self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, coreset=coreset,
-                        glob=glob, seed=seed, backbone=backbone, glob_r18=glob_r18, color=color, depth=depth)
+                        glob=glob, seed=seed, backbone=backbone, glob_r18=glob_r18, color=color, depth=depth, hires=hires)
         self.__dict__.update(self.cfg)
         net, self.feat, self.l3 = BACKBONES[backbone]
         self.net = net()
@@ -192,6 +201,18 @@ class Model:
             self.gunit2 = float(np.median(nearest(self.gbank2, self.gbank2, skip=1)))
         if self.depth or self.color:
             self._calibrate(images, rng)
+        if self.hires:                                # 2배로 키운 사진의 칸으로 메모리를 하나 더 만듦
+            step = 25                                 # 특징이 4배라 작게 나눔
+            per = 5 * self.bank_size // -(-len(images) // step) + 1
+            cand = []
+            for i in range(0, len(images), step):
+                x = images[i:i + step]
+                f = cnn_features(self.net, zoom2(x), batch=8)[foreground(x, self.fg_thr, cell=4)]
+                cand.append(f[rng.choice(len(f), min(per, len(f)), replace=False)])
+            flat = np.concatenate(cand)
+            self.mu_hi, self.sd_hi = flat.mean(0), flat.std(0) + 1e-6
+            flat = ((flat - self.mu_hi) / self.sd_hi).astype(np.float32)
+            self.bank_hi = flat[rng.choice(len(flat), min(self.bank_size, len(flat)), replace=False)]
         return self
 
     def _calibrate(self, images, rng):
@@ -247,6 +268,7 @@ class Model:
         grid = self._nearest(f.reshape(-1, d)).reshape(n, h, w)
         fg = foreground(images, self.fg_thr)
         grid = grid * fg                                  # 배경 칸은 0
+        patch = grid
         if self.depth:
             grid = grid / self.prof[edge_depth(fg)]
         if self.glob:                                     # 사진 전체가 정상에서 벗어난 만큼 물체 전체를 올림
@@ -257,6 +279,10 @@ class Model:
             far = nearest(g.astype(np.float32), self.gbank2) / self.gunit2
             grid = grid + self.glob_r18 * far[:, None, None] * fg
         up = upsample(grid)
+        if self.hires:                                    # 칸 거리 부분만 8픽셀과 4픽셀의 평균으로 바꿈
+            f2 = ((cnn_features(self.net, zoom2(images), batch=8) - self.mu_hi) / self.sd_hi).astype(np.float32)
+            g4 = closest(f2.reshape(-1, d), self.bank_hi).reshape(n, 64, 64) * foreground(images, self.fg_thr, cell=4)
+            up = up + (upsample(g4) - upsample(patch)) / 2
         if self.color:
             c = ((color_cells(images) - self.cmu) / self.csd).astype(np.float32)
             cg = closest(c.reshape(-1, c.shape[-1]), self.cbank).reshape(n, 64, 64) * np.kron(fg, np.ones((2, 2), bool))
