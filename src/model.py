@@ -22,13 +22,18 @@ CONFIGS = {
     "elec_04": dict(fg_thr=12),      # 20 이면 어두운 결함 2장이 마스크 밖으로 잘림
     "elec_05": dict(fg_thr=12),
     # glob: 물체 전체가 이상한 결함(변색, 쭈글쭈글함, 넓은 갈라짐). AUROC / AUPRO 전 -> 후
-    "agri_01": dict(glob=20),        # 0.743 / 0.686 -> 0.845 / 0.691
-    "agri_02": dict(glob=40),        # 0.686 / 0.675 -> 0.903 / 0.713
     "agri_03": dict(glob=20),        # 0.880 / 0.759 -> 0.956 / 0.800
-    "agri_04": dict(glob=20),        # 0.838 / 0.750 -> 0.896 / 0.779
-    "groc_01": dict(glob=80),        # 0.486 / 0.516 -> 0.890 / 0.704
-    "groc_02": dict(glob=20),        # 0.801 / 0.691 -> 0.847 / 0.757
-    "med_04": dict(glob=40),         # 0.856 / 0.643 -> 0.958 / 0.807
+    # 아래는 5-fold 로 확인한 값 (fold 밖 AUROC / AUPRO, ResNet18+glob 설정 -> 지금 설정)
+    # color, glob_r18 가중치는 "정상 칸 거리의 보통 크기"의 0.25배, 0.4배로 잡은 것
+    "agri_01": dict(backbone="dino", color=3.3),                    # 0.851 / 0.685 -> 0.937 / 0.800
+    "agri_02": dict(backbone="dino", glob_r18=5.8),                 # 0.906 / 0.737 -> 0.953 / 0.765
+    "agri_04": dict(backbone="dino"),                               # 0.901 / 0.769 -> 0.971 / 0.834
+    "groc_01": dict(backbone="dino", glob_r18=5.5, color=3.5),      # 0.889 / 0.722 -> 0.938 / 0.860
+    "groc_02": dict(glob=20, color=4.2),                            # 0.842 / 0.752 -> 0.845 / 0.783
+    "groc_03": dict(backbone="dino", fg_thr=40, depth=True, color=3.7),   # 0.869 / 0.827 -> 0.903 / 0.918
+    "med_02": dict(depth=True, color=2.8),                          # 0.986 / 0.954 -> 1.000 / 0.979
+    "med_04": dict(backbone="dino", glob=3),                        # 0.956 / 0.815 -> 0.970 / 0.879
+    "med_05": dict(backbone="dino"),                                # 0.944 / 0.929 -> 0.978 / 0.952
 }
 
 
@@ -67,6 +72,30 @@ def nearest(q, bank, skip=0):
     return np.sqrt(np.maximum(np.sort(d, axis=1)[:, skip], 0))
 
 
+def closest(q, bank, chunk=2048):
+    """q 의 각 행에서 bank 까지 가장 가까운 거리. 행이 많아도 되게 나눠서 계산."""
+    bsq = (bank ** 2).sum(1)
+    out = np.empty(len(q), np.float32)
+    for i in range(0, len(q), chunk):
+        x = q[i:i + chunk]
+        out[i:i + chunk] = np.sqrt(np.maximum(((x ** 2).sum(1)[:, None] + bsq[None] - 2 * x @ bank.T).min(1), 0))
+    return out
+
+
+def edge_depth(fg):
+    """(n, 32, 32) bool -> 물체 테두리에서 몇 칸 안쪽인지 (배경 0, 테두리 1, ..., 4 이상은 4)."""
+    from scipy.ndimage import distance_transform_edt
+
+    return np.stack([np.minimum(distance_transform_edt(m), 4).astype(int) for m in fg])
+
+
+def color_cells(images):
+    """(n, 256, 256, 3) uint8 -> (n, 64, 64, 4). 4픽셀 칸의 평균 색(RGB)과 밝기의 고르지 않은 정도."""
+    x = np.asarray(images, np.float32)
+    g = x.mean(3, keepdims=True)
+    return np.concatenate([pool(x, 4), np.sqrt(np.maximum(pool(g ** 2, 4) - pool(g, 4) ** 2, 0))], -1)
+
+
 def farthest_first(x, n, rng):
     """서로 가장 먼 행을 차례로 n개 고름 (PatchCore 의 coreset). 고른 행 번호를 돌려줌.
 
@@ -102,17 +131,25 @@ class Model:
         glob: 사진 전체 특징(칸 특징을 사진 한 장으로 평균)이 정상 사진들에서 벗어난 정도를
             물체 영역 맵 전체에 더하는 가중치. 0 이면 끔. 칸 하나만 봐서는 정상과 구별되지 않는
             결함(전체 변색, 쭈글쭈글함, 넓은 갈라짐)용. 크면 이미지 점수는 오르고 위치 구분은 흐려짐.
+        glob_r18: glob 과 같은데 사진 전체 특징만 ResNet18 로 뽑음. backbone="dino" 와 함께 씀.
+            DINOv2 는 색에 둔감해서, 전체 변색을 ResNet18 이 대신 봄.
+        color: 4픽셀 칸의 색을 정상 칸 색과 비교한 거리를 맵에 더하는 가중치. 0 이면 끔.
+            작은 변색 결함용. 크면 정상의 색 얼룩이 오탐됨.
+        depth: 칸 거리를 "테두리에서 몇 칸 안쪽인가"별 정상 거리로 나눔. 테두리 칸은 배경이 섞여
+            점수가 낮게 눌리므로, 가장자리의 작은 결함을 놓칠 때.
     """
 
     threshold = None
+    EXTRA = ("prof", "cmu", "csd", "cbank", "cunit", "mu2", "sd2", "gbank2", "gunit2")
 
     def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0,
-                 backbone="resnet18"):
+                 backbone="resnet18", glob_r18=0, color=0, depth=False):
         self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, coreset=coreset,
-                        glob=glob, seed=seed, backbone=backbone)
+                        glob=glob, seed=seed, backbone=backbone, glob_r18=glob_r18, color=color, depth=depth)
         self.__dict__.update(self.cfg)
         net, self.feat, self.l3 = BACKBONES[backbone]
         self.net = net()
+        self.net2 = resnet() if glob_r18 else None
 
     def fit(self, images):
         """정상 이미지 (n, 256, 256, 3) uint8 로 학습. 메모리 때문에 100장씩 나눠 처리함."""
@@ -123,7 +160,7 @@ class Model:
                      for k in range(4) for fl in (False, True)]
         step = 100
         per = 5 * self.bank_size // (len(views) * -(-len(images) // step)) + 1   # 묶음당 뽑을 칸 수
-        cand, whole = [], []
+        cand, whole, whole2, cells2 = [], [], [], []
         for i in range(0, len(images), step):
             for v in views:
                 x = np.ascontiguousarray(v(images[i:i + step]))
@@ -131,6 +168,10 @@ class Model:
                 f = self.feat(self.net, x)
                 if v is views[0]:                     # 사진 전체 특징은 원본 방향만
                     whole.append(f[..., self.l3:].mean((1, 2)))
+                    if self.glob_r18:
+                        r = cnn_features(self.net2, x)[..., 128:]
+                        whole2.append(r.mean((1, 2)))
+                        cells2.append(r[fg][::7])     # 표준화 기준용 표본
                 flat = f[fg]                          # 전경 칸만
                 cand.append(flat[rng.choice(len(flat), min(per, len(flat)), replace=False)])
         flat = np.concatenate(cand)                   # 뱅크 크기의 약 5배 후보
@@ -144,7 +185,47 @@ class Model:
         # 사진 전체 특징: 정상 사진 한 장이 한 행. 단위는 정상끼리의 보통 거리(자기 자신 제외)
         self.gbank = ((np.concatenate(whole) - self.mu[self.l3:]) / self.sd[self.l3:]).astype(np.float32)
         self.gunit = float(np.median(nearest(self.gbank, self.gbank, skip=1)))
+        if self.glob_r18:
+            c = np.concatenate(cells2)
+            self.mu2, self.sd2 = c.mean(0), c.std(0) + 1e-6
+            self.gbank2 = ((np.concatenate(whole2) - self.mu2) / self.sd2).astype(np.float32)
+            self.gunit2 = float(np.median(nearest(self.gbank2, self.gbank2, skip=1)))
+        if self.depth or self.color:
+            self._calibrate(images, rng)
         return self
+
+    def _calibrate(self, images, rng):
+        """깊이별 정상 거리와 색 거리의 눈금을 학습 사진에서 구함.
+
+        학습 사진을 반으로 나눠 한쪽으로 만든 메모리로 다른 쪽을 잼 (자기 사진과 비교되지 않게).
+        """
+        cal = images[np.linspace(0, len(images) - 1, min(300, len(images))).astype(int)]
+        fg, half = foreground(cal, self.fg_thr), np.arange(len(cal)) % 2
+        pick = lambda x: x[rng.choice(len(x), min(self.bank_size, len(x)), replace=False)]
+        if self.depth:
+            f = np.concatenate([self.feat(self.net, cal[i:i + 50]) for i in range(0, len(cal), 50)])
+            f = ((f - self.mu) / self.sd).astype(np.float32)
+            dist = np.zeros(fg.shape, np.float32)
+            for h in (0, 1):
+                q = f[half != h]
+                dist[half != h] = closest(q.reshape(-1, q.shape[-1]), pick(f[half == h][fg[half == h]])).reshape(-1, 32, 32)
+            dep = edge_depth(fg)
+            p = np.array([np.median(dist[dep == k]) if (dep == k).any() else np.nan for k in (1, 2, 3, 4)])
+            p = np.where(np.isnan(p), np.nanmax(p), p)    # 물체가 작아 안쪽 칸이 없는 경우
+            self.prof = np.concatenate([[1], p / p[3]]).astype(np.float32)    # 배경(깊이 0)은 1
+        if self.color:
+            c, m = color_cells(cal), np.kron(fg, np.ones((2, 2), bool))
+            self.cmu, self.csd = c[m].mean(0), c[m].std(0) + 1e-6
+            c = ((c - self.cmu) / self.csd).astype(np.float32)
+            def core(x):
+                # 무작위로만 뽑으면 드문 정상 색이 빠져 AUROC 가 씨앗에 따라 0.03 흔들림 (groc_03 0.877~0.904).
+                # 서로 먼 색부터 고르면 0.919 로 안정됨
+                x = x[rng.choice(len(x), min(100000, len(x)), replace=False)]
+                return x[farthest_first(x, min(self.bank_size, len(x)), rng)]
+
+            self.cbank = core(c[m])
+            # 눈금: 정상 칸 색 거리의 95% 지점
+            self.cunit = float(np.quantile(closest(c[half == 1][m[half == 1]], core(c[half == 0][m[half == 0]])), 0.95))
 
     def _set_bank(self, bank):
         self.bank = bank
@@ -166,10 +247,21 @@ class Model:
         grid = self._nearest(f.reshape(-1, d)).reshape(n, h, w)
         fg = foreground(images, self.fg_thr)
         grid = grid * fg                                  # 배경 칸은 0
+        if self.depth:
+            grid = grid / self.prof[edge_depth(fg)]
         if self.glob:                                     # 사진 전체가 정상에서 벗어난 만큼 물체 전체를 올림
             far = nearest(f[..., self.l3:].mean((1, 2)), self.gbank) / self.gunit
             grid = grid + self.glob * far[:, None, None] * fg
-        return blur(upsample(grid), sigma=self.sigma)
+        if self.glob_r18:
+            g = (cnn_features(self.net2, images)[..., 128:].mean((1, 2)) - self.mu2) / self.sd2
+            far = nearest(g.astype(np.float32), self.gbank2) / self.gunit2
+            grid = grid + self.glob_r18 * far[:, None, None] * fg
+        up = upsample(grid)
+        if self.color:
+            c = ((color_cells(images) - self.cmu) / self.csd).astype(np.float32)
+            cg = closest(c.reshape(-1, c.shape[-1]), self.cbank).reshape(n, 64, 64) * np.kron(fg, np.ones((2, 2), bool))
+            up = up + self.color * upsample(cg) / self.cunit
+        return blur(up, sigma=self.sigma)
 
     def score(self, images):
         """(n,) 이미지 점수. 맵 상위 top 비율의 평균."""
@@ -182,8 +274,9 @@ class Model:
 
     def save(self, folder):
         folder.mkdir(parents=True, exist_ok=True)
+        extra = {k: getattr(self, k) for k in self.EXTRA if hasattr(self, k)}
         np.savez(folder / "model.npz", mu=self.mu, sd=self.sd, bank=self.bank,
-                 gbank=self.gbank, gunit=self.gunit, config=json.dumps(self.cfg))
+                 gbank=self.gbank, gunit=self.gunit, config=json.dumps(self.cfg), **extra)
         # 다시 학습하면 점수 눈금이 바뀌므로 옛 임계값은 지움
         (folder / "threshold.txt").unlink(missing_ok=True)
 
@@ -196,6 +289,9 @@ class Model:
             m.gbank, m.gunit = z["gbank"], float(z["gunit"])
         elif m.glob:                                  # glob 이 생기기 전에 학습한 파일
             raise ValueError(f"{folder} 는 glob 없이 학습한 파일임. 다시 학습할 것")
+        for k in cls.EXTRA:                           # 옵션을 켠 모델에만 있는 배열
+            if k in z.files:
+                setattr(m, k, float(z[k]) if z[k].ndim == 0 else z[k])
         m._set_bank(z["bank"])
         thr = folder / "threshold.txt"
         if thr.exists():
