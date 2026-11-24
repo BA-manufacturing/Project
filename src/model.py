@@ -32,7 +32,9 @@ CONFIGS = {
     "groc_02": dict(glob=20, hires=True),                           # 0.842 / 0.752 -> 0.875 / 0.773
     "groc_03": dict(backbone="dino", fg_thr=40, depth=True, color=3.7),   # 0.869 / 0.827 -> 0.903 / 0.918
     "med_02": dict(depth=True, color=2.8),                          # 0.986 / 0.954 -> 1.000 / 0.979
-    "med_04": dict(backbone="dino", glob=3),                        # 0.956 / 0.815 -> 0.970 / 0.879
+    # top=0.03: 약하지만 넓은 결함(가장자리 깨짐)이 상위 1% 평균에서 묻힘. fold로 고른 F1 med_01 0.871 -> 0.919, med_04 0.903 -> 0.928
+    "med_01": dict(top=0.03),                                       # AUROC 0.971 -> 0.980 (맵은 그대로)
+    "med_04": dict(backbone="dino", glob=3, top=0.03),              # 0.956 / 0.815 -> 0.979 / 0.879
     "med_05": dict(backbone="dino"),                                # 0.944 / 0.929 -> 0.978 / 0.952
 }
 
