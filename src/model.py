@@ -287,11 +287,14 @@ class Model:
             c = ((color_cells(images) - self.cmu) / self.csd).astype(np.float32)
             cg = closest(c.reshape(-1, c.shape[-1]), self.cbank).reshape(n, 64, 64) * np.kron(fg, np.ones((2, 2), bool))
             up = up + self.color * upsample(cg) / self.cunit
-        return blur(up, sigma=self.sigma)
+        self._last = (images, blur(up, sigma=self.sigma))
+        return self._last[1]
 
     def score(self, images):
         """(n,) 이미지 점수. 맵 상위 top 비율의 평균."""
-        m = self.score_map(images).reshape(len(images), -1)
+        # 채점 코드가 같은 묶음으로 score_map 과 score 를 차례로 부르므로, 방금 만든 맵이면 다시 계산하지 않음 (시간 절반)
+        last = getattr(self, "_last", (None, None))
+        m = (last[1] if last[0] is images else self.score_map(images)).reshape(len(images), -1)
         k = max(1, int(m.shape[1] * self.top))
         return np.sort(m, axis=1)[:, -k:].mean(axis=1)
 

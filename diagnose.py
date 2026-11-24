@@ -71,7 +71,7 @@ def diagnose(name, cat):
     loc = localization(res, maps, masks)
     small = loc[res.mask_area_pct.iloc[loc.i].to_numpy() < 20]            # 물체 전체가 결함인 사진은 어디를 짚어도 맞으므로 뺌
     hit = small[["hit_rate", "mask_coverage"]].max(axis=1)                # 작은 결함은 덮은 비율, 큰 결함은 맞힌 비율
-    cfg = {k: v for k, v in model.cfg.items() if k in ("backbone", "glob", "glob_r18", "color", "depth", "fg_thr", "coreset", "aug") and v}
+    cfg = {k: v for k, v in model.cfg.items() if k in ("backbone", "glob", "glob_r18", "color", "depth", "hires", "fg_thr", "coreset", "aug") and v}
     figure(name, cat, res, maps, thr, cfg)
     return {"category": name, "AUROC": r["image_auroc"], "AUPRO": r["pixel_aupro"],
             "오탐(임계값)": f"{int((good & (sc >= thr)).sum())}/{int(good.sum())}",
