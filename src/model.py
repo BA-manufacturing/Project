@@ -29,7 +29,7 @@ CONFIGS = {
     "agri_02": dict(backbone="dino", glob_r18=5.8, color=3.6, color_k=20),   # 0.906 / 0.737 -> 0.982 / 0.838
     "agri_04": dict(backbone="dino", color=3.4, color_k=20),        # 0.901 / 0.769 -> 0.988 / 0.871
     "groc_01": dict(backbone="dino", glob_r18=5.5, color=3.5, color_k=20),   # 0.889 / 0.722 -> 0.965 / 0.892
-    "groc_02": dict(glob=20, hires=True),                           # 0.842 / 0.752 -> 0.875 / 0.773
+    "groc_02": dict(glob=20, hires=True, color=2.1, color_k=20),    # 0.842 / 0.752 -> 0.874 / 0.793 (색은 AUPRO 만 올림. 4.2 는 F1 이 무너짐)
     "groc_03": dict(backbone="dino", fg_thr=40, depth=True, color=3.7),   # 0.869 / 0.827 -> 0.903 / 0.918
     "med_02": dict(depth=True, color=2.8),                          # 0.986 / 0.954 -> 1.000 / 0.979
     # top=0.03: 약하지만 넓은 결함(가장자리 깨짐)이 상위 1% 평균에서 묻힘. fold로 고른 F1 med_01 0.871 -> 0.919, med_04 0.903 -> 0.928
