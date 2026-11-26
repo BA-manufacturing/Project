@@ -8,3 +8,4 @@ project.md
 .ipynb_checkpoints/
 uv.lock
 runs/
+features/
