@@ -18,14 +18,25 @@ from .paths import ARTIFACTS
 
 # 카테고리별 옵션. 각자 자기 카테고리 줄만 고칠 것. 없는 카테고리는 Model 의 기본값을 씀.
 # 고친 뒤에는 그 카테고리를 다시 학습해야 반영됨 (main.py train --categories ...).
+
+COMMON = dict(border=1, density=0.5)
 CONFIGS = {
     "elec_04": dict(fg_thr=12),      # 20 이면 어두운 결함 2장이 마스크 밖으로 잘림
     "elec_05": dict(fg_thr=12),
 
-    "mech_02": dict(top=0.05),
-    "mech_04": dict(top=0.10),
-    "mech_07": dict(top=0.10),
-    "med_08":  dict(top=0.10), 
+    "mech_01": dict(coreset=True, border=1, density=0.5),
+    "mech_02": dict(top=0.05, coreset=True, border=1, density=0.5),
+    "mech_03": dict(**COMMON),
+    "mech_04": dict(top=0.10, coreset=True, border=1, density=0.5),
+    "mech_05": dict(**COMMON),
+    "mech_06": dict(**COMMON),
+    "mech_07": dict(top=0.10, coreset=True, border=1, density=0.5),
+    "mech_08": dict(coreset=True, border=1, density=0.5),
+    "mech_09": dict(**COMMON),
+    "mech_10": dict(coreset=True, border=1, density=0.5),
+    "mech_11": dict(**COMMON),
+    "med_08":  dict(top=0.10, coreset=True, border=1, density=0.5),
+    "med_09":  dict(coreset=True, border=1, density=0.5),
 }
 
 
