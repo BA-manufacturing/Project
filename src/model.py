@@ -18,9 +18,11 @@ from .paths import ARTIFACTS
 
 # 카테고리별 옵션. 각자 자기 카테고리 줄만 고칠 것. 없는 카테고리는 Model 의 기본값을 씀.
 # 고친 뒤에는 그 카테고리를 다시 학습해야 반영됨 (main.py train --categories ...).
+COMMON = dict(border=1, density=0.5)       # mech·med_08,09 공통
 CONFIGS = {
     "elec_04": dict(fg_thr=12),      # 20 이면 어두운 결함 2장이 마스크 밖으로 잘림
     "elec_05": dict(fg_thr=12),
+    # agri·groc·med_01~05 (백지현)
     # glob: 물체 전체가 이상한 결함(변색, 쭈글쭈글함, 넓은 갈라짐). AUROC / AUPRO 전 -> 후
     "agri_03": dict(glob=20, pad=16),                               # 0.952 / 0.802 -> 0.982 / 0.812
     # 아래는 5-fold 로 확인한 값 (fold 밖 AUROC / AUPRO, ResNet18+glob 설정 -> 지금 설정)
@@ -36,6 +38,20 @@ CONFIGS = {
     "med_01": dict(top=0.03),                                       # AUROC 0.971 -> 0.980 (맵은 그대로)
     "med_04": dict(backbone="dino", glob=3, top=0.03),              # 0.956 / 0.815 -> 0.979 / 0.879
     "med_05": dict(backbone="dino"),                                # 0.944 / 0.929 -> 0.978 / 0.952
+    # mech·med_08,09 (송유나). coreset·border·density 근거는 example/exp_coreset.py, exp_border.py, exp_density.py
+    "mech_01": dict(coreset=True, border=1, density=0.5),
+    "mech_02": dict(top=0.05, coreset=True, border=1, density=0.5),
+    "mech_03": dict(**COMMON),
+    "mech_04": dict(top=0.10, coreset=True, border=1, density=0.5),
+    "mech_05": dict(**COMMON),
+    "mech_06": dict(**COMMON),
+    "mech_07": dict(top=0.10, coreset=True, border=1, density=0.5),
+    "mech_08": dict(coreset=True, border=1, density=0.5),
+    "mech_09": dict(**COMMON),
+    "mech_10": dict(coreset=True, border=1, density=0.5),
+    "mech_11": dict(**COMMON),
+    "med_08":  dict(top=0.10, coreset=True, border=1, density=0.5),
+    "med_09":  dict(coreset=True, border=1, density=0.5),
 }
 
 
@@ -151,6 +167,36 @@ def farthest_first(x, n, rng):
     return np.array(picked)
 
 
+def greedy_coreset(x, k, rng, proj_dim=128):
+    """서로 최대한 멀리 떨어진 k 개 행의 순번 (k-center greedy, PatchCore). coreset=True 의 뱅크 고르기.
+
+    무작위 투영(128차원)으로 거리를 계산하고, 고른 순번은 원래 특징에 그대로 씀.
+    mech·med_08,09 의 coreset 결과가 이 구현으로 나온 것이라 그대로 옮김 (example/exp_coreset.py).
+    """
+    import torch
+
+    n, d = x.shape
+    if k >= n:
+        return np.arange(n)
+    P = rng.standard_normal((d, proj_dim)).astype(np.float32) / np.sqrt(proj_dim)
+    z = torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32) @ P)
+    zz = (z * z).sum(1)
+    sel = np.empty(k, dtype=np.int64)
+    sel[0] = int(rng.integers(n))
+    mind = zz + zz[sel[0]] - 2 * (z @ z[sel[0]])          # 뽑힌 칸들까지의 최소 거리(제곱)
+    for i in range(1, k):
+        j = int(torch.argmax(mind))                         # 가장 덜 덮인 칸을 추가
+        sel[i] = j
+        mind = torch.minimum(mind, zz + zz[j] - 2 * (z @ z[j]))
+    return sel
+
+
+# density 의 고정 상수 (튜닝하지 않음, example/exp_density.py 와 같음)
+K_REF = 10            # r = 정상 칸 10번째 이웃까지 거리
+N_REF_IMG = 200       # 밀도 측정에 쓰는 train 이미지 수
+N_REF_MAX = 50000     # 밀도 측정 칸 수 상한
+
+
 class Model:
     """패치 최근접 이웃.
 
@@ -182,21 +228,31 @@ class Model:
         pad: 사진 가장자리를 거울처럼 이어 붙여(반사 패딩) 이 픽셀만큼 키워서 백본에 넣음 (resnet18 만, 16의 배수).
             CNN 은 사진 밖을 회색으로 채워 계산하므로, 물체가 사진 틀에서 잘린 자리가 낯선 무늬로 보여 점수가 오름.
             물체가 사진 틀에 닿는 카테고리에서, 정상 사진의 맵이 사진 가장자리에서 밝을 때.
+        border: 이상 맵에서 끌 사진 가장자리 칸 수 (32x32 격자 기준, 1칸 = 8픽셀). 0 이면 끄지 않음.
+            사진 모서리에 생기는 가짜 고점을 없앰 (example/exp_border.py).
+        density: 국소 밀도 정규화 세기 (LOF 방식). 0 이면 끔. 최근접 거리를 그 뱅크 칸 주변의
+            정상 밀도로 나눠, 드문 정상 구조의 점수를 낮춤 (example/exp_density.py, 실험값 0.5).
+            color_k 를 켜면 칸 거리를 near_colors 로 재서 적용되지 않음.
     """
 
     threshold = None
-    EXTRA = ("prof", "cmu", "csd", "cbank", "cunit", "mu2", "sd2", "gbank2", "gunit2", "mu_hi", "sd_hi", "bank_hi", "bcol")
+    EXTRA = ("prof", "cmu", "csd", "cbank", "cunit", "mu2", "sd2", "gbank2", "gunit2", "mu_hi", "sd_hi", "bank_hi", "bcol",
+             "r")
 
     def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0,
-                 backbone="resnet18", glob_r18=0, color=0, depth=False, hires=False, pad=0, color_k=0):
+                 backbone="resnet18", glob_r18=0, color=0, depth=False, hires=False, pad=0, color_k=0,
+                 border=0, density=0.0):
         if (hires or pad) and backbone != "resnet18":
             raise ValueError("hires, pad 는 backbone='resnet18' 에서만 됨")
         if pad % 16:
             raise ValueError("pad 는 16의 배수 (layer3 의 칸 크기)")
+        if density and color and color_k:
+            raise ValueError("density 는 color_k 와 함께 쓸 수 없음 (칸 거리를 near_colors 로 잼)")
         self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, coreset=coreset,
                         glob=glob, seed=seed, backbone=backbone, glob_r18=glob_r18, color=color, depth=depth, hires=hires, pad=pad,
-                        color_k=color_k)
+                        color_k=color_k, border=border, density=density)
         self.__dict__.update(self.cfg)
+        self.w = None                                 # 뱅크 칸별 밀도 가중치 (density 를 쓸 때만)
         net, self.feat, self.l3 = BACKBONES[backbone]
         self.net = net()
         if pad:
@@ -236,8 +292,11 @@ class Model:
         flat = (flat - self.mu) / self.sd
         n = min(self.bank_size, len(flat))
         flat = flat.astype(np.float32)
-        keep = farthest_first(flat, n, rng) if self.coreset else rng.choice(len(flat), n, replace=False)
+        keep = greedy_coreset(flat, n, rng) if self.coreset else rng.choice(len(flat), n, replace=False)
         self._set_bank(flat[keep])
+        if self.density:                              # 드문 정상 구조 보정용 밀도
+            self.r = self._bank_density(images)
+            self._set_weight()
         if local:
             self.bcol = np.concatenate(ccand)[keep]   # 표준화는 _calibrate 에서
         # 사진 전체 특징: 정상 사진 한 장이 한 행. 단위는 정상끼리의 보통 거리(자기 자신 제외)
@@ -308,17 +367,46 @@ class Model:
             # 눈금: 정상 칸 색 거리의 95% 지점
             self.cunit = float(np.quantile(closest(c[half == 1][m[half == 1]], core(c[half == 0][m[half == 0]])), 0.95))
 
+    def _bank_density(self, images):
+        """뱅크 칸마다, train 정상 무작위 칸 중 K_REF 번째로 가까운 칸까지 거리 (density 용)."""
+        rng = np.random.default_rng(self.seed + 1)   # fit 과 다른 난수열
+        idx = np.sort(rng.choice(len(images), min(N_REF_IMG, len(images)), replace=False))
+        out = []
+        for s in range(0, len(idx), 50):
+            x = np.ascontiguousarray(images[idx[s:s + 50]])
+            f = self.feat(self.net, x)[foreground(x, self.fg_thr)]
+            out.append(((f - self.mu) / self.sd).astype(np.float32))
+        ref = np.concatenate(out)
+        if len(ref) > N_REF_MAX:
+            ref = ref[rng.choice(len(ref), N_REF_MAX, replace=False)]
+        ref_sq = (ref ** 2).sum(1)
+        r = np.empty(len(self.bank), dtype=np.float32)
+        for i in range(0, len(self.bank), 256):
+            x = self.bank[i:i + 256]
+            d = (x ** 2).sum(1)[:, None] + ref_sq[None] - 2 * x @ ref.T
+            r[i:i + 256] = np.sqrt(np.maximum(np.partition(d, K_REF - 1, axis=1)[:, K_REF - 1], 0))
+        return r
+
+    def _set_weight(self):
+        r = np.asarray(self.r, dtype=np.float32)
+        med = np.sort(r)[(len(r) - 1) // 2]          # 아래쪽 중앙값
+        self.w = (np.maximum(r / med, 1e-3) ** self.density).astype(np.float32)
+
     def _set_bank(self, bank):
         self.bank = bank
         self.bank_sq = (bank ** 2).sum(1)
 
     def _nearest(self, q, chunk=2048):
-        """q 의 각 행에서 메모리뱅크 최근접 거리."""
+        """q 의 각 행에서 메모리뱅크 최근접 거리. density 를 켜면 그 뱅크 칸의 밀도 가중치로 나눔."""
         out = np.empty(len(q), dtype=np.float32)
         for i in range(0, len(q), chunk):
             x = q[i:i + chunk]
             d = (x ** 2).sum(1)[:, None] + self.bank_sq[None] - 2 * x @ self.bank.T
-            out[i:i + chunk] = np.sqrt(np.maximum(d.min(1), 0))
+            if self.w is None:
+                out[i:i + chunk] = np.sqrt(np.maximum(d.min(1), 0))
+            else:
+                j = d.argmin(1)
+                out[i:i + chunk] = np.sqrt(np.maximum(d[np.arange(len(d)), j], 0)) / self.w[j]
         return out
 
     def score_map(self, images):
@@ -333,6 +421,10 @@ class Model:
         else:
             grid = self._nearest(f.reshape(-1, d)).reshape(n, h, w)
         fg = foreground(images, self.fg_thr)
+        if self.border:                                   # 가장자리 칸도 0 (모서리 가짜 고점 제거)
+            b = self.border
+            fg[:, :b, :] = False; fg[:, -b:, :] = False
+            fg[:, :, :b] = False; fg[:, :, -b:] = False
         grid = grid * fg                                  # 배경 칸은 0
         patch = grid
         if self.depth:
@@ -391,6 +483,8 @@ class Model:
             if k in z.files:
                 setattr(m, k, float(z[k]) if z[k].ndim == 0 else z[k])
         m._set_bank(z["bank"])
+        if m.density and hasattr(m, "r"):
+            m._set_weight()
         thr = folder / "threshold.txt"
         if thr.exists():
             m.threshold = float(thr.read_text())
