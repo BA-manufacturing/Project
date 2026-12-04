@@ -20,8 +20,11 @@ from .paths import ARTIFACTS
 # 고친 뒤에는 그 카테고리를 다시 학습해야 반영됨 (main.py train --categories ...).
 COMMON = dict(border=1, density=0.5)       # mech·med_08,09 공통
 CONFIGS = {
-    "elec_04": dict(fg_thr=12),      # 20 이면 어두운 결함 2장이 마스크 밖으로 잘림
-    "elec_05": dict(fg_thr=12),
+    # elec·med_06,07 (장서연). top 은 val AUROC +0.03 이상일 때만 채택. 근거는 example/exp_sweep.py
+    "elec_04": dict(fg_thr=12, top=0.05),    # fg_thr: 20 이면 어두운 결함 2장이 마스크 밖으로 잘림. top: AUROC 0.667→0.715
+    "elec_05": dict(fg_thr=12, top=0.05),    # top: AUROC 0.839→0.880
+    "elec_07": dict(top=0.05),               # AUROC 0.952→0.982
+    "elec_11": dict(top=0.10),               # AUROC 0.765→0.800
     # agri·groc·med_01~05 (백지현)
     # glob: 물체 전체가 이상한 결함(변색, 쭈글쭈글함, 넓은 갈라짐). AUROC / AUPRO 전 -> 후
     "agri_03": dict(glob=20, pad=16),                               # 0.952 / 0.802 -> 0.982 / 0.812
