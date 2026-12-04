@@ -5,6 +5,7 @@
     python team.py cv scores.csv                  5-fold 로 임계값 규칙을 비교하고 F1 을 추정
     python team.py cv scores.csv --table t.csv    최종 점수 (AUROC + F1 + AUPRO) / 3 추정까지
     python team.py cv scores.csv --save           val 전체로 임계값을 정해 artifacts/<카테고리>/threshold.txt 에 저장
+    python team.py cv scores.csv --save --per-category groc_02 med_02     적은 카테고리만 카테고리별 최적 임계값으로
 
 scores.csv 는 `python main.py eval --out scores.csv` 가 만든 이미지별 점수임.
 모델을 다시 돌리지 않고 그 표만 나눠 봄.
@@ -76,7 +77,7 @@ def f1_by_category(d, pred):
         lambda g: f1_score(g.is_anomaly, g.pred, zero_division=0), include_groups=False)
 
 
-def cv(scores, table=None, save=False, rule_name="분위수(공통 q)"):
+def cv(scores, table=None, save=False, rule_name="분위수(공통 q)", per_category=()):
     d = pd.read_csv(scores).merge(pd.read_csv(FOLDS)[["path", "fold"]], on="path", validate="1:1")
     out = pd.DataFrame({"n_bad": d.groupby("category").is_anomaly.sum(),
                         "AUROC": d.groupby("category").apply(
@@ -105,14 +106,18 @@ def cv(scores, table=None, save=False, rule_name="분위수(공통 q)"):
 
     # 기본은 분위수 규칙. 카테고리별 최적은 과적합이 커서 fold밖 F1 이 확실히 높을 때만 --rule 로 고를 것
     best = rule_name
-    f1 = out[f"F1 fold밖 {best}"].mean()
-    print(f"\n사용 규칙: {best} (fold밖 F1 {f1:.3f})")
+    own = [c for c in per_category if c in out.index]          # 이 카테고리들만 카테고리별 최적 임계값을 씀
+    used = out[f"F1 fold밖 {best}"].copy()
+    used[own] = out.loc[own, "F1 fold밖 카테고리별 최적"]
+    f1 = used.mean()
+    print(f"\n사용 규칙: {best}{f' (단, {own} 는 카테고리별 최적)' if own else ''} (fold밖 F1 {f1:.3f})")
     if table:
         t = pd.read_csv(table).set_index("category").loc[out.index]
         print(f"최종 점수 추정 (AUROC {t.image_auroc.mean():.3f} + F1 {f1:.3f} + AUPRO {t.pixel_aupro.mean():.3f}) / 3"
               f" = {(t.image_auroc.mean() + f1 + t.pixel_aupro.mean()) / 3:.3f}")
     if save:
         thr, q = RULES[best](d)
+        thr.update({c: t for c, t in rule_per_category(d)[0].items() if c in own})
         for c, t in thr.items():
             (ARTIFACTS / c / "threshold.txt").write_text(repr(t))
         print(f"\n임계값 {len(thr)}개 저장 (규칙: {best}{'' if q is None else f', q={q}'}). "
@@ -127,6 +132,8 @@ def main():
     ap.add_argument("--save", action="store_true", help="임계값을 artifacts 에 저장")
     ap.add_argument("--rule", default="quantile", choices=["quantile", "per_category"],
                     help="최종 점수 추정과 --save 에 쓸 임계값 규칙. 기본 quantile")
+    ap.add_argument("--per-category", nargs="*", default=[], metavar="CATEGORY",
+                    help="여기 적은 카테고리만 카테고리별 최적 임계값을 씀 (나머지는 --rule). fold밖 F1 이 확실히 높은 곳만")
     args = ap.parse_args()
 
     if args.command == "folds":
@@ -139,7 +146,7 @@ def main():
     elif not args.scores:
         ap.error("cv 에는 scores.csv 경로가 필요함")
     else:
-        cv(args.scores, args.table, args.save, list(RULES)[args.rule == "per_category"])
+        cv(args.scores, args.table, args.save, list(RULES)[args.rule == "per_category"], args.per_category)
 
 
 if __name__ == "__main__":

@@ -67,3 +67,43 @@ def cnn_features(net, images, layers=("layer2", "layer3"), batch=32):
                                          align_corners=False) for k in layers], dim=1)
             out.append(f.permute(0, 2, 3, 1).numpy())
     return np.concatenate(out)
+
+
+DINO_WEIGHTS = ARTIFACTS / "dinov2_vits14.pt"
+
+
+def dino(path=DINO_WEIGHTS):
+    """DINOv2 ViT-S/14 (timm). 라벨 없이 학습한 ViT. 평가 모드로 돌려줌.
+
+    `path` 에 가중치가 없으면 timm 이 내려받아 저장함. 입력 448 에 맞춘 위치 임베딩으로 저장됨.
+    """
+    import timm
+    import torch
+
+    name = "vit_small_patch14_dinov2"
+    if path.exists():
+        net = timm.create_model(name, pretrained=False, img_size=448)
+        net.load_state_dict(torch.load(path, map_location="cpu"))
+    else:
+        net = timm.create_model(name, pretrained=True, img_size=448)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(net.state_dict(), path)
+    return net.eval()
+
+
+def dino_features(net, images, batch=16):
+    """(n, 256, 256, 3) uint8 -> (n, 32, 32, 384). 마지막 층의 패치 토큰.
+
+    패치가 14픽셀이라 256 을 448 로 키워 넣음. 448 / 14 = 32 칸으로 cnn_features 와 격자가 같음.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(images), batch):
+            x = (np.asarray(images[i:i + batch], np.float32) / 255.0 - MEAN) / STD
+            x = F.interpolate(torch.from_numpy(x).permute(0, 3, 1, 2), size=448, mode="bilinear", align_corners=False)
+            f = net.get_intermediate_layers(x, n=1, reshape=True, norm=True)[0]
+            out.append(f.permute(0, 2, 3, 1).numpy())
+    return np.concatenate(out)
