@@ -14,7 +14,9 @@
     E.explain("mech_05", data_root, out_dir)
 """
 
+import collections
 import contextlib
+import gc
 import sys
 import time
 from pathlib import Path
@@ -35,7 +37,7 @@ from src.features.backbone import MEAN, STD
 
 DEV, T, N = X.DEV, X.T, X.N
 Q = 0.92
-PER_CAT = {"groc_02", "elec_10", "med_08", "med_02", "mech_03", "mech_08", "med_04"}   # artifacts 에서 F1 최적 임계값인 곳
+PER_CAT = {"groc_02", "elec_10", "med_08", "med_02", "mech_03", "mech_08"}   # artifacts 에서 F1 최적 임계값인 곳
 PARTS = ("errors", "backbone", "nearest", "lime", "gradcam")
 CELL = 8                                       # 32x32 격자 한 칸 = 8픽셀
 
@@ -43,28 +45,45 @@ CELL = 8                                       # 32x32 격자 한 칸 = 8픽셀
 # ------------------------------------------------------------ 백본 특징 (GPU, 사진 내용으로 찾아 씀)
 
 class Feats:
-    """백본별 특징 저장소. keep=False 동안 새로 뽑은 특징은 저장하지 않음 (LIME 의 가린 사진들)."""
+    """백본별 특징 저장소. keep=False 동안 새로 뽑은 특징은 저장하지 않음 (LIME 의 가린 사진들).
 
-    def __init__(self):
-        self.f, self.keep, self._hf = {}, True, None
+    cap 바이트를 넘으면 오래 안 쓴 것부터 버림 (다시 필요하면 GPU 로 다시 뽑음, 값은 같음).
+    dino_l8_12 특징은 사진 한 장에 3MB 라 train 1,400장을 다 들고 있으면 Colab 기본 RAM(12.7GB)이 넘침.
+    """
+
+    def __init__(self, cap=2e9):
+        self.f, self.keep, self._hf, self.cap, self.size = collections.OrderedDict(), True, None, cap, 0
 
     def hf(self):
         if self._hf is None:
             self._hf = dino_hf().to(DEV)
         return self._hf
 
+    def clear(self):
+        self.f.clear()
+        self.size = 0
+        gc.collect()
+
     def fn(self, name):
         def feat(net, images):
             images = np.asarray(images)
             keys = [(name, X.key(x)) for x in images]
-            miss = [i for i, k in enumerate(keys) if k not in self.f]
-            new = {}
+            got = {}
+            for k in keys:
+                if k in self.f:
+                    self.f.move_to_end(k)
+                    got[k] = self.f[k]
+            miss = [i for i, k in enumerate(keys) if k not in got]
             if miss:
                 f = self._compute(name, net, images[miss])
-                new = {keys[i]: f[j] for j, i in enumerate(miss)}
-                if self.keep:
-                    self.f.update(new)
-            return np.stack([self.f[k] if k in self.f else new[k] for k in keys])
+                for j, i in enumerate(miss):
+                    got[keys[i]] = v = f[j].copy()      # 복사: 일부만 버려도 메모리가 실제로 풀리게
+                    if self.keep and keys[i] not in self.f:
+                        self.f[keys[i]] = v
+                        self.size += v.nbytes
+                while self.size > self.cap and self.f:
+                    self.size -= self.f.popitem(last=False)[1].nbytes
+            return np.stack([got[k] for k in keys])
         return feat
 
     def _compute(self, name, net, images, batch=32):
@@ -292,33 +311,41 @@ def _std_feats(m, x, step=50):
 
 def nearest_normal(c, r, va, xva, xtr, masks, out, n, show):
     m = r["m"]
-    fg = M.foreground(xtr, m.fg_thr)
-    ftr = _std_feats(m, xtr)
-    where = np.argwhere(fg)                               # (칸 수, 3): 사진, y, x
-    bank = T(ftr[fg])
-    del ftr
-    bsq = (bank * bank).sum(1)
 
-    def search(q):
-        d = X._sq(T(q), bank, bsq)
-        v, j = d.min(1)
-        return where[N(j)], N(v.clamp_min(0).sqrt())
+    def search(q, step=50):
+        """q 각 칸에서 가장 가까운 train 전경 칸 (사진, y, x) 과 거리. train 을 50장씩 흘려 보며 찾음 (메모리 절약)."""
+        q = T(q)
+        best = torch.full((len(q),), float("inf"), device=q.device)
+        where = np.zeros((len(q), 3), int)
+        for s0 in range(0, len(xtr), step):
+            x = xtr[s0:s0 + step]
+            fg = M.foreground(x, m.fg_thr)
+            w = np.argwhere(fg)                           # (칸 수, 3): 사진, y, x
+            w[:, 0] += s0
+            b = T(_std_feats(m, x)[fg])
+            v, j = X._sq(q, b, (b * b).sum(1)).min(1)
+            better = N(v < best)
+            where[better] = w[N(j)[better]]
+            best = torch.minimum(best, v)
+            del b
+        return where, N(best.clamp_min(0).sqrt())
 
     # 기준: val 정상 사진 칸이 학습 칸과 떨어진 보통 거리
     normal = np.flatnonzero(~r["y"])[:20]
     fq = _std_feats(m, xva[normal])
     fq = fq[M.foreground(xva[normal], m.fg_thr)]
     fq = fq[np.random.default_rng(0).choice(len(fq), min(3000, len(fq)), replace=False)]
-    ref = float(np.median(search(fq)[1]))
 
     s, thr, y = r["s"], r["thr"], r["y"]
     pick = list(np.flatnonzero(y)[np.argsort(-s[y])][:max(1, n - 2)])          # 점수 높은 불량
     fp = np.flatnonzero(~y & (s >= thr))
     pick += list(fp[np.argsort(-s[fp])][:2])                                   # 오탐 정상
-    fq = _std_feats(m, xva[pick])
+    fp_ = _std_feats(m, xva[pick])
     cells = [tuple(min(int(v) // CELL, 31) for v in r["peaks"][i]) for i in pick]
-    q = np.stack([fq[k, cy, cx] for k, (cy, cx) in enumerate(cells)])
-    hit, dist = search(q)
+    q = np.stack([fp_[k, cy, cx] for k, (cy, cx) in enumerate(cells)])
+    hit, dist = search(np.concatenate([fq, q]))                                # train 한 번만 훑음
+    ref = float(np.median(dist[:len(fq)]))
+    hit, dist = hit[len(fq):], dist[len(fq):]
 
     def crop(img, cy, cx, h=6):
         y0, x0 = max(0, min(32 - h, cy - h // 2)), max(0, min(32 - h, cx - h // 2))
@@ -497,7 +524,10 @@ def explain(c, data_root, out_dir, parts=PARTS, n=6, lime_n=5, lime_samples=200,
     print(f"{c}: train {len(xtr)} / val {len(xva)} (불량 {int(va.is_anomaly.sum())})  장치 {DEV}", flush=True)
     feats = Feats()
     with gpu(feats):
-        fits = [_fit(c, k, o, xtr, xva, va, masks) for k, o in opts.items()]
+        fits = []
+        for k, o in opts.items():
+            fits.append(_fit(c, k, o, xtr, xva, va, masks))
+            feats.clear()                                 # 학습 특징은 다시 안 씀 (필요하면 다시 뽑음)
         main = fits[0]
         if "errors" in parts:
             errors(c, main, va, xva, xtr, masks, out, n, show)
@@ -511,6 +541,7 @@ def explain(c, data_root, out_dir, parts=PARTS, n=6, lime_n=5, lime_samples=200,
             gradcam(c, fits, feats, va, xva, masks, out, lime_n, show)
     pd.DataFrame([{"model": f["name"], "options": str(f["opts"]), "threshold": f["thr"], **f["met"],
                    "peak_in_mask": f["hit"][f["y"]].mean()} for f in fits]).to_csv(out / "metrics.csv", index=False)
-    del feats
+    del feats, fits, main, xtr, xva
+    gc.collect()                                          # 여러 카테고리를 이어 돌릴 때 RAM 이 쌓이지 않게
     torch.cuda.empty_cache() if DEV.type == "cuda" else None
     print(f"{c}: 끝 ({time.time() - t0:.0f}초). 저장 {out}", flush=True)
