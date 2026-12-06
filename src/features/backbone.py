@@ -91,6 +91,46 @@ def dino(path=DINO_WEIGHTS):
     return net.eval()
 
 
+DINO_HF_WEIGHTS = ARTIFACTS / "dinov2_small"
+
+
+def dino_hf(path=DINO_HF_WEIGHTS):
+    """DINOv2 ViT-S/14 (transformers, facebook/dinov2-small). dino_blocks_features 용. 평가 모드로 돌려줌.
+
+    timm 판(dino)과 위치 임베딩을 448 에 맞추는 방식이 달라 중간 블록 값이 다름 (코사인 0.75~0.86).
+    example/exp_dinov2.py 실험과 같은 값을 내려고 transformers 판을 씀. 없으면 내려받아 path 에 저장.
+    """
+    from transformers import Dinov2Model
+
+    if (path / "model.safetensors").exists():
+        net = Dinov2Model.from_pretrained(path)
+    else:
+        net = Dinov2Model.from_pretrained("facebook/dinov2-small")
+        net.save_pretrained(path, safe_serialization=True)
+    return net.eval()
+
+
+def dino_blocks_features(net, images, blocks=(8, 12), batch=8):
+    """(n, 256, 256, 3) uint8 -> (n, 32, 32, 384 * len(blocks)). DINOv2 의 여러 블록 출력을 이어 붙임.
+
+    256 을 448 로 키워(bicubic) 넣어 32x32 격자. 8번째 블록은 질감, 12번째 블록은 의미에 가까움.
+    블록 출력 그대로 (마지막 LayerNorm 없음). dino_hf 와 함께 씀.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(images), batch):
+            x = (np.asarray(images[i:i + batch], np.float32) / 255.0 - MEAN) / STD
+            x = F.interpolate(torch.from_numpy(x).permute(0, 3, 1, 2), size=(448, 448), mode="bicubic",
+                              align_corners=False)
+            hs = net(pixel_values=x, output_hidden_states=True).hidden_states   # [0] 은 입력 임베딩
+            f = torch.cat([hs[k][:, 1:] for k in blocks], dim=2)                # CLS 토큰 제외
+            out.append(f.reshape(len(x), 32, 32, -1).numpy())
+    return np.concatenate(out)
+
+
 def dino_features(net, images, batch=16):
     """(n, 256, 256, 3) uint8 -> (n, 32, 32, 384). 마지막 층의 패치 토큰.
 

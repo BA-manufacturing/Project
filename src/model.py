@@ -13,18 +13,30 @@ import json
 
 import numpy as np
 
-from .features import blur, cnn_features, dino, dino_features, pool, resnet, upsample
+from .features import blur, cnn_features, dino, dino_blocks_features, dino_features, dino_hf, pool, resnet, upsample
 from .paths import ARTIFACTS
 
 # 카테고리별 옵션. 각자 자기 카테고리 줄만 고칠 것. 없는 카테고리는 Model 의 기본값을 씀.
 # 고친 뒤에는 그 카테고리를 다시 학습해야 반영됨 (main.py train --categories ...).
 COMMON = dict(border=1, density=0.5)       # mech·med_08,09 공통
 CONFIGS = {
-    # elec·med_06,07 (장서연). top 은 val AUROC +0.03 이상일 때만 채택. 근거는 example/exp_sweep.py
-    "elec_04": dict(fg_thr=12, top=0.05),    # fg_thr: 20 이면 어두운 결함 2장이 마스크 밖으로 잘림. top: AUROC 0.667→0.715
-    "elec_05": dict(fg_thr=12, top=0.05),    # top: AUROC 0.839→0.880
-    "elec_07": dict(top=0.05),               # AUROC 0.952→0.982
-    "elec_11": dict(top=0.10),               # AUROC 0.765→0.800
+    # elec·med_06,07 (장서연). 백본은 13개 모두 DINOv2 8·12블록 (ResNet18 대비 최종 점수 0.832→0.914, 13개 모두 상승).
+    # 최종 점수 = (fold밖 F1 + AUROC + AUPRO) / 3. 옵션은 fold 배정 50번에서 +0.01 이상, 90% 이상 이길 때만 채택.
+    # 근거: runs/exp/bb/final.csv, robust.csv (example/cached.py 로 잼)
+    "elec_01": dict(backbone="dino_l8_12"),                                  # 0.848 -> 0.916
+    "elec_02": dict(backbone="dino_l8_12"),                                  # 0.922 -> 0.942
+    "elec_03": dict(backbone="dino_l8_12"),                                  # 0.875 -> 0.932
+    # fg_thr: 20 이면 어두운 결함 2장이 마스크 밖으로 잘림. density·view_k: 드문 방향의 정상 사진 오탐 (0.798 -> 0.912)
+    "elec_04": dict(backbone="dino_l8_12", fg_thr=12, top=0.01, density=0.5, view_k=3),   # 0.615 -> 0.912
+    "elec_05": dict(backbone="dino_l8_12", fg_thr=12, top=0.05),            # 0.784 -> 0.913
+    "elec_06": dict(backbone="dino_l8_12"),                                  # 0.785 -> 0.899
+    "elec_07": dict(backbone="dino_l8_12", top=0.05),                       # 0.925 -> 0.934
+    "elec_08": dict(backbone="dino_l8_12"),                                  # 0.915 -> 0.943
+    "elec_09": dict(backbone="dino_l8_12"),                                  # 0.784 -> 0.902
+    "elec_10": dict(backbone="dino_l8_12"),                                  # 0.920 -> 0.970
+    "elec_11": dict(backbone="dino_l8_12"),                                  # 0.751 -> 0.898 (top 0.10 -> 기본 0.01: +0.024)
+    "med_06": dict(backbone="dino_l8_12"),                                   # 0.883 -> 0.926
+    "med_07": dict(backbone="dino_l8_12", density=0.5),                     # 0.812 -> 0.935 (density: +0.013)
     # agri·groc·med_01~05 (백지현)
     # glob: 물체 전체가 이상한 결함(변색, 쭈글쭈글함, 넓은 갈라짐). AUROC / AUPRO 전 -> 후
     "agri_03": dict(glob=20, pad=16),                               # 0.952 / 0.802 -> 0.982 / 0.812
@@ -62,6 +74,7 @@ CONFIGS = {
 BACKBONES = {
     "resnet18": (resnet, cnn_features, 128),     # layer2(128) + layer3(256). glob 은 layer3 만
     "dino": (dino, dino_features, 0),            # 마지막 층 384. glob 도 같은 특징
+    "dino_l8_12": (dino_hf, dino_blocks_features, 384),   # 8·12번째 블록 384+384. glob 은 12번째 블록만
 }
 
 
@@ -194,6 +207,11 @@ def greedy_coreset(x, k, rng, proj_dim=128):
     return sel
 
 
+# view_k 의 고정 상수
+N_VIEW_CAL = 300      # 반쪽마다 눈금용으로 잴 train 사진 수
+MIN_VIEW = 5          # 눈금용 사진이 이보다 적은 묶음은 눈금 1
+
+
 # density 의 고정 상수 (튜닝하지 않음, example/exp_density.py 와 같음)
 K_REF = 10            # r = 정상 칸 10번째 이웃까지 거리
 N_REF_IMG = 200       # 밀도 측정에 쓰는 train 이미지 수
@@ -236,15 +254,20 @@ class Model:
         density: 국소 밀도 정규화 세기 (LOF 방식). 0 이면 끔. 최근접 거리를 그 뱅크 칸 주변의
             정상 밀도로 나눠, 드문 정상 구조의 점수를 낮춤 (example/exp_density.py, 실험값 0.5).
             color_k 를 켜면 칸 거리를 near_colors 로 재서 적용되지 않음.
+        view_k: 방향(시점)별 점수 눈금 맞춤의 묶음 수. 0 이면 끔. 같은 물체가 여러 방향으로 찍혀 있고
+            드문 방향의 정상 사진이 맵 전체가 높게 나와 오탐될 때 (elec_04: 7% 인 방향의 정상 점수가 임계값 근처).
+            사진 전체 특징(gbank)을 k-means 로 나눠 방향으로 삼고, train 을 반으로 나눠 서로를 채점해
+            묶음별 정상 점수 중앙값 / 전체 중앙값 을 눈금으로 둠 (val 은 쓰지 않음). 채점 때 맵을 그 눈금으로 나눔.
+            학습이 반쪽 모델 두 개만큼 느려짐 (example/cached.py 로 실험).
     """
 
     threshold = None
     EXTRA = ("prof", "cmu", "csd", "cbank", "cunit", "mu2", "sd2", "gbank2", "gunit2", "mu_hi", "sd_hi", "bank_hi", "bcol",
-             "r")
+             "r", "vcent", "vscale")
 
     def __init__(self, bank_size=20000, top=0.01, sigma=4, fg_thr=20, aug=False, coreset=False, glob=0, seed=0,
                  backbone="resnet18", glob_r18=0, color=0, depth=False, hires=False, pad=0, color_k=0,
-                 border=0, density=0.0):
+                 border=0, density=0.0, view_k=0):
         if (hires or pad) and backbone != "resnet18":
             raise ValueError("hires, pad 는 backbone='resnet18' 에서만 됨")
         if pad % 16:
@@ -253,7 +276,7 @@ class Model:
             raise ValueError("density 는 color_k 와 함께 쓸 수 없음 (칸 거리를 near_colors 로 잼)")
         self.cfg = dict(bank_size=bank_size, top=top, sigma=sigma, fg_thr=fg_thr, aug=aug, coreset=coreset,
                         glob=glob, seed=seed, backbone=backbone, glob_r18=glob_r18, color=color, depth=depth, hires=hires, pad=pad,
-                        color_k=color_k, border=border, density=density)
+                        color_k=color_k, border=border, density=density, view_k=view_k)
         self.__dict__.update(self.cfg)
         self.w = None                                 # 뱅크 칸별 밀도 가중치 (density 를 쓸 때만)
         net, self.feat, self.l3 = BACKBONES[backbone]
@@ -324,7 +347,30 @@ class Model:
             self.mu_hi, self.sd_hi = flat.mean(0), flat.std(0) + 1e-6
             flat = ((flat - self.mu_hi) / self.sd_hi).astype(np.float32)
             self.bank_hi = flat[rng.choice(len(flat), min(self.bank_size, len(flat)), replace=False)]
+        if self.view_k:
+            self._fit_views(images)
         return self
+
+    def _fit_views(self, images):
+        """방향 묶음과 묶음별 점수 눈금 (view_k 용). train 만 씀."""
+        from sklearn.cluster import KMeans
+
+        km = KMeans(self.view_k, n_init=10, random_state=self.seed).fit(self.gbank)
+        self.vcent = km.cluster_centers_.astype(np.float32)
+        base = {**self.cfg, "view_k": 0}
+        half = np.arange(len(images)) % 2
+        scores, views = [], []
+        for h in (0, 1):                              # h 쪽으로 학습한 모델로 다른 쪽을 잼 (자기 사진과 비교 안 됨)
+            m = Model(**base).fit(images[np.flatnonzero(half == h)])
+            other = np.flatnonzero(half != h)
+            other = other[np.linspace(0, len(other) - 1, min(N_VIEW_CAL, len(other))).astype(int)]
+            for i in range(0, len(other), 64):
+                scores.append(m.score(images[other[i:i + 64]]))
+            views.append(km.labels_[other])
+        s, v = np.concatenate(scores), np.concatenate(views)
+        med = np.median(s)
+        self.vscale = np.array([np.median(s[v == k]) / med if (v == k).sum() >= MIN_VIEW else 1.0
+                                for k in range(self.view_k)], np.float32)
 
     def _calibrate(self, images, rng):
         """깊이별 정상 거리와 색 거리의 눈금을 학습 사진에서 구함.
@@ -451,7 +497,12 @@ class Model:
                 c = ((color_cells(images) - self.cmu) / self.csd).astype(np.float32)
                 cg = closest(c.reshape(-1, c.shape[-1]), self.cbank).reshape(n, 64, 64)
             up = up + self.color * upsample(cg * np.kron(fg, np.ones((2, 2), bool))) / self.cunit
-        self._last = (images, blur(up, sigma=self.sigma))
+        out = blur(up, sigma=self.sigma)
+        if self.view_k:                                   # 방향 묶음별 눈금으로 나눔
+            g = f[..., self.l3:].mean((1, 2))             # f 는 이미 표준화돼 gbank 와 같은 눈금
+            d = (g ** 2).sum(1)[:, None] + (self.vcent ** 2).sum(1)[None] - 2 * g @ self.vcent.T
+            out = out / self.vscale[d.argmin(1)][:, None, None]
+        self._last = (images, out)
         return self._last[1]
 
     def score(self, images):
