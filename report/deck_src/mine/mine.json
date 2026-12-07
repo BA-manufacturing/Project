@@ -1,0 +1,116 @@
+{
+ "rows": [
+  {
+   "category": "elec_01",
+   "base": 0.8714,
+   "cur": 0.9275,
+   "backbone": 0.05
+  },
+  {
+   "category": "elec_02",
+   "base": 0.8797,
+   "cur": 0.9481,
+   "backbone": 0.0282
+  },
+  {
+   "category": "elec_03",
+   "base": 0.8642,
+   "cur": 0.9459,
+   "backbone": 0.0657
+  },
+  {
+   "category": "elec_04",
+   "base": 0.6017,
+   "cur": 0.912,
+   "backbone": 0.1218,
+   "foreground": 0.0104,
+   "rare_normal": 0.0279
+  },
+  {
+   "category": "elec_05",
+   "base": 0.8174,
+   "cur": 0.9113,
+   "backbone": 0.1358,
+   "foreground": -0.0054,
+   "wide_defect": -0.0151
+  },
+  {
+   "category": "elec_06",
+   "base": 0.8237,
+   "cur": 0.8933,
+   "backbone": 0.064
+  },
+  {
+   "category": "elec_07",
+   "base": 0.8732,
+   "cur": 0.9358,
+   "backbone": 0.0112,
+   "wide_defect": 0.0126
+  },
+  {
+   "category": "elec_08",
+   "base": 0.8958,
+   "cur": 0.9332,
+   "backbone": -0.0005
+  },
+  {
+   "category": "elec_09",
+   "base": 0.8138,
+   "cur": 0.9148,
+   "backbone": 0.1061
+  },
+  {
+   "category": "elec_10",
+   "base": 0.9272,
+   "cur": 0.9698,
+   "backbone": 0.0263
+  },
+  {
+   "category": "elec_11",
+   "base": 0.7348,
+   "cur": 0.9051,
+   "backbone": 0.1833
+  },
+  {
+   "category": "med_06",
+   "base": 0.8778,
+   "cur": 0.9307,
+   "backbone": 0.0564
+  },
+  {
+   "category": "med_07",
+   "base": 0.8072,
+   "cur": 0.9381,
+   "backbone": 0.0594,
+   "rare_normal": 0.0106
+  }
+ ],
+ "summ": {
+  "backbone": {
+   "n": 13,
+   "mean": 0.0698,
+   "pos": 12,
+   "neg": 0
+  },
+  "foreground": {
+   "n": 2,
+   "mean": 0.0025,
+   "pos": 1,
+   "neg": 1
+  },
+  "rare_normal": {
+   "n": 2,
+   "mean": 0.0192,
+   "pos": 2,
+   "neg": 0
+  },
+  "wide_defect": {
+   "n": 2,
+   "mean": -0.0013,
+   "pos": 1,
+   "neg": 1
+  }
+ },
+ "base_mean": 0.8298,
+ "cur_mean": 0.9281
+}
