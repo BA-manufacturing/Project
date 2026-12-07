@@ -123,7 +123,7 @@ const chartText = { catAxisLabelFontFace: "+mn-lt", valAxisLabelFontFace: "+mn-l
   valGridLine: { color: "E3E8EB", size: 0.75 }, catGridLine: { style: "none" }, catAxisLineShow: false, valAxisLineShow: false };
 
 // 흐름 표시 (오른쪽 위): 지금 단계 강조
-const STEPS = ["설계", "baseline", "진단", "원인별 해결", "안 된 것", "검증"];
+const STEPS = ["설계", "baseline", "진단", "원인별 해결", "안 된 것", "해석·검증"];
 function tracker(s, cur) {
   const w = 1.02, h = 0.3, gap = 0.04;
   const x0 = W - M - STEPS.length * (w + gap) + gap;
@@ -201,7 +201,7 @@ pres.addSection({ title: "도입" });
   // 흐름
   const fw = 1.9, fg = 0.1, y = 4.2;
   const flow = [["설계", "PatchCore +\n팀 규칙"], ["baseline", "F1 이 약점,\nagri·groc 최약"], ["진단", "오탐·미탐 +\n이상맵 최고점"],
-    ["원인별 해결", "마스크·드문 정상·\n넓은·색·작은·특징·임계"], ["안 된 것", "왜 안 됐는지\n까지 기록"], ["검증", "결함을 보나?\n재현되나?"]];
+    ["원인별 해결", "마스크·드문 정상·\n넓은·색·작은·특징·임계"], ["안 된 것", "왜 안 됐는지\n까지 기록"], ["해석·검증", "무엇이 남았나?\n결함을 보나?"]];
   flow.forEach(([h, b], i) => {
     const x = M + i * (fw + fg);
     s.addShape(pres.shapes.CHEVRON, { x, y, w: fw, h: 0.62, fill: { color: i === 3 ? C.accent2 : C.accent1 },
@@ -494,7 +494,7 @@ causeSlide(6, "원인 6 · 특징 자체가 정상 변이와 결함을 못 가�
   const n = 14;
   const labels = t.cats.slice(0, n), dv = t.d.slice(0, n), wv = t.w.slice(0, n);
   s.addChart(pres.charts.BAR, [{ name: "F1 차이 (카테고리 최적 − 공통 q)", labels, values: dv }],
-    { x: M, y: 1.5, w: 7.6, h: 5.1, barDir: "bar", chartColors: [HEX.accent1], showValue: true, dataLabelFormatCode: "+0.000;-0.000",
+    { x: M - 0.1, y: 1.5, w: 6.6, h: 5.1, barDir: "bar", chartColors: [HEX.accent1], showValue: true, dataLabelFormatCode: "+0.000;-0.000",
       dataLabelPosition: "outEnd", ...chartText, catAxisLabelFontSize: 10, valAxisLabelFormatCode: "0.00", catAxisOrientation: "maxMin",
       showLegend: false, showTitle: true, title: "fold 밖 F1 차이, 50번 평균 (상위 14개)", titleFontSize: 13, titleColor: HEX.dk1,
       objectName: nm("chart") });
@@ -518,32 +518,41 @@ if (D.ablate) {
   const GK = { foreground: "1 전경 마스크", rare_normal: "2 드문 정상", wide_defect: "3 넓은 결함 · top", color: "4 색", backbone: "6 백본" };
   {
     const ks = Object.keys(GK).filter((k) => D.ablate[k]);
-    s.addChart(pres.charts.BAR, [{ name: "평균 기여", labels: ks.map((k) => `${GK[k]} (${D.ablate[k].n}개)`), values: ks.map((k) => D.ablate[k].mean) }],
-      { x: M, y: 1.5, w: 7.6, h: 5.1, barDir: "bar", chartColors: [HEX.accent1], showValue: true, dataLabelFormatCode: "+0.000;-0.000",
+    s.addChart(pres.charts.BAR, [{ name: "평균 기여", labels: ks.map((k) => `${GK[k]} (${D.ablate[k].pos}/${D.ablate[k].n}개 ↑)`), values: ks.map((k) => D.ablate[k].mean) }],
+      { x: M - 0.1, y: 1.5, w: 6.6, h: 5.1, barDir: "bar", chartColors: [HEX.accent1], showValue: true, dataLabelFormatCode: "+0.000;-0.000",
         dataLabelPosition: "outEnd", ...chartText, valAxisLabelFormatCode: "0.00", catAxisOrientation: "maxMin", showLegend: false,
-        showTitle: true, title: "켰을 때 − 껐을 때 최종 점수 (그 묶음을 쓰는 카테고리 평균)", titleFontSize: 12, titleColor: HEX.dk1,
+        showTitle: true, title: "켰을 때 − 껐을 때 최종 점수 (쓰는 카테고리 평균)", titleFontSize: 12, titleColor: HEX.dk1,
         objectName: nm("chart") });
-    const x = 8.5, w = W - M - x;
-    ks.forEach((k, i) => {
-      const y = 1.55 + i * 0.6;
-      text(s, GK[k], { x, y, w: 2.3, h: 0.5, fontSize: 13, bold: true, valign: "middle" });
-      text(s, `+ ${D.ablate[k].pos}개 / − ${D.ablate[k].neg}개`, { x: x + 2.3, y, w: w - 2.3, h: 0.5, fontSize: 13, valign: "middle",
-        color: D.ablate[k].neg > 0 ? C.accent4 : C.accent1 });
-    });
+    const x = 7.3, w = W - M - x;
+    const AD = D.ablate_dom || {};
+    const mix = (a, b, t) => [0, 2, 4].map((k) => Math.round(parseInt(a.substr(k, 2), 16) * (1 - t) + parseInt(b.substr(k, 2), 16) * t)
+      .toString(16).padStart(2, "0")).join("").toUpperCase();
+    const hd = [{ text: "", options: { fill: { color: "FFFFFF" } } }].concat(DOMS.map((d) => ({ text: DOMKO[d],
+      options: { bold: true, align: "center", color: HEX.dk1, fill: { color: "FFFFFF" } } })));
+    const rowsT = [hd].concat(ks.map((k) => [{ text: GK[k], options: { bold: true, color: HEX.dk1, fill: { color: "FFFFFF" } } }]
+      .concat(DOMS.map((d) => {
+        const v = AD[k] && AD[k][d];
+        if (!v) return { text: "–", options: { align: "center", color: HEX.accent3, fill: { color: "F6F8F9" } } };
+        const t = Math.max(0, Math.min(1, v[0] / 0.15));
+        return { text: (v[0] >= 0 ? "+" : "−") + Math.abs(v[0]).toFixed(3), options: { align: "center", bold: t > 0.5,
+          color: t > 0.55 ? "FFFFFF" : HEX.dk1, fill: { color: v[0] < -0.0005 ? "F8DCCB" : mix("EEF3F5", HEX.accent1, t) } } };
+      }))));
+    s.addTable(rowsT, { x, y: 1.55, w, colW: [1.53].concat(DOMS.map(() => (w - 1.53) / 5)), rowH: 0.42, fontSize: 11,
+      fontFace: "+mn-lt", border: { type: "solid", color: "FFFFFF", pt: 2 }, valign: "middle", margin: 0.04, objectName: nm("table") });
+    text(s, "도메인별 평균 기여 (– = 그 묶음을 안 씀)", { x, y: 4.15, w, h: 0.3, fontSize: 10, color: C.accent3 });
     const nb = {};
     D.ablate_rows.filter((r) => r.delta < -0.005).forEach((r) => {
       (nb[r.category] = nb[r.category] || []).push(`${GK[r.group].slice(2).split(" ")[0]} −${Math.abs(r.delta).toFixed(3)}`); });
     const negs = Object.entries(nb).map(([c, v]) => `${c} (${v.join(", ")})`);
-    const top2 = [...ks].sort((a, b) => D.ablate[b].mean - D.ablate[a].mean).slice(0, 2);
-    card(s, x, 4.65, w, 1.0, C.background2);
-    text(s, `${GK[top2[0]].slice(2)}·${GK[top2[1]].slice(2)}이 가장 크고 거의 전부에서 기여` +
+    card(s, x, 4.6, w, 1.35, C.background2);
+    text(s, "처방은 도메인의 성질을 따라간다: 백본·색은 농산물·식료품(자연물의 색·질감), 드문 정상은 기계(방향·테두리)" +
       (negs.length ? `
 떨어진 곳: ${negs.join(", ")}` : ""),
-      { x: x + 0.15, y: 4.65, w: w - 0.3, h: 1.0, fontSize: 12, bold: true, color: C.text2, valign: "middle" });
-    text(s, "±0.005 를 넘게 오른/떨어진 카테고리 수. hires·pad·aug 를 쓰는 카테고리는 캐시로 못 돌려 제외",
-      { x, y: 5.75, w, h: 0.9, fontSize: 11, color: C.accent3 });
+      { x: x + 0.15, y: 4.6, w: w - 0.3, h: 1.35, fontSize: 12, bold: true, color: C.text2, valign: "middle" });
+    text(s, "±0.005 기준. hires·pad·aug 를 쓰는 agri_03·groc_02 는 캐시로 못 돌려 제외",
+      { x, y: 6.1, w, h: 0.5, fontSize: 10, color: C.accent3 });
   }
-  s.addNotes("앞의 처방들이 지금도 제 몫을 하는지 확인하려고, 현재 설정에서 원인 묶음을 하나씩 껐을 때 점수가 얼마나 떨어지는지 쟀습니다. 오른쪽은 그 묶음을 쓰는 카테고리 중 오른 곳과 떨어진 곳의 수입니다.");
+  s.addNotes("앞의 처방들이 지금도 제 몫을 하는지 확인하려고, 현재 설정에서 원인 묶음을 하나씩 껐을 때 점수가 얼마나 떨어지는지 쟀습니다. 오른쪽 표는 같은 기여를 도메인별로 나눈 것입니다. 백본과 색은 농산물·식료품에서, 드문 정상 처방은 기계에서 가장 컸습니다. 처방의 효과가 도메인의 성질을 그대로 따라간다는 뜻입니다.");
 }
 
 // ---------------- baseline -> 현재
@@ -614,9 +623,121 @@ pres.addSection({ title: "5. 안 된 것" });
 }
 
 // ================================================================ 6. 검증
-pres.addSection({ title: "6. 검증" });
+pres.addSection({ title: "6. 해석·검증" });
+// ---------- 해석 1: 단서별 오류 수 전/후
 {
-  const s = content("6. 검증", "검증 1 · 점수를 올린 곳이 결함 위인가: 맵 최고점이 결함 안", 5);
+  const s = content("6. 해석·검증", "해석 1 · 무엇이 고쳐졌고 무엇이 남았나: 오류 단서 전/후", 5);
+  const b = D.base_err, c = D.cur_err;
+  const cues = [["미탐 전체", b.FN, c.FN], ["미탐 · 최고점이 결함 밖", b.FN_outside, c.FN_outside], ["미탐 · 최고점이 테두리", b.FN_border, c.FN_border],
+    ["미탐 · 작은 결함 <0.5%", b.FN_tiny, c.FN_tiny], ["오탐 · 최고점이 테두리", b.FP_border, c.FP_border], ["오탐 · 밝기 이탈", b.FP_bright, c.FP_bright]];
+  s.addChart(pres.charts.BAR, [{ name: "baseline", labels: cues.map((r) => r[0]), values: cues.map((r) => r[1]) },
+    { name: "현재", labels: cues.map((r) => r[0]), values: cues.map((r) => r[2]) }],
+    { x: M - 0.1, y: 1.5, w: 7.0, h: 5.15, barDir: "bar", barGrouping: "clustered", chartColors: [HEX.accent3, HEX.accent1],
+      catAxisOrientation: "maxMin", showValue: true, valAxisHidden: true, valGridLine: { style: "none" }, dataLabelPosition: "outEnd", ...chartText, catAxisLabelFontSize: 11,
+      showLegend: true, legendPos: "t", showTitle: true, titleFontSize: 12, titleColor: HEX.dk1,
+      title: `오류 장수 (val ${(D.base_err.n_bad + D.base_err.n_good).toLocaleString("en-US")}장 · 오탐 수는 규칙상 비슷 ${b.FP} → ${c.FP})`, objectName: nm("chart") });
+  const x = 7.55, w = W - M - x;
+  const rows = [
+    ["고쳐짐", `결함 밖 최고점 미탐 ${b.FN_outside} → ${c.FN_outside}, 테두리 ${b.FN_border} → ${c.FN_border}`, "원인 1·2·3·6 의 처방이 겨눈 곳", C.accent1],
+    ["덜 고쳐짐", `작은 결함 미탐 ${b.FN_tiny} → ${c.FN_tiny}`, `남은 미탐 중 비중 ${pct(b.FN_tiny / b.FN)} → ${pct(c.FN_tiny / c.FN)}: 원인 5 (칸 크기) 한계`, C.accent2],
+    ["오히려 늘어남", `밝기 이탈 오탐 ${b.FP_bright} → ${c.FP_bright}`, "식료품 4 → 10, 농산물 3 → 5: 다른 오탐이 빠지자 '이상한 정상'이 드러남", C.accent4]];
+  rows.forEach(([h, v, d], i) => {
+    const y = 1.55 + i * 1.5;
+    card(s, x, y, w, 1.35);
+    s.addShape(pres.shapes.RECTANGLE, { x, y: y + 0.15, w: 0.07, h: 1.05, fill: { color: rows[i][3] }, line: { color: rows[i][3], width: 0 }, objectName: nm("mark") });
+    text(s, h, { x: x + 0.25, y: y + 0.1, w: w - 0.4, h: 0.35, fontSize: 13, bold: true, color: rows[i][3] });
+    text(s, v, { x: x + 0.25, y: y + 0.45, w: w - 0.4, h: 0.35, fontSize: 13, bold: true });
+    text(s, d, { x: x + 0.25, y: y + 0.8, w: w - 0.4, h: 0.5, fontSize: 11, color: C.text2 });
+  });
+  text(s, "→ 남은 오류는 '작은 결함'과 'agri·groc 의 이상한 정상' 두 가지로 좁혀졌다", { x, y: 6.1, w, h: 0.6, fontSize: 13, bold: true, color: C.text2 });
+  s.addNotes("진단에서 쓴 단서를 지금 모델에 그대로 다시 적용했습니다. 오탐 수는 규칙상 거의 같으니 미탐 쪽 변화를 보시면 됩니다. 최고점이 결함 밖에 있던 미탐과 테두리 미탐은 거의 사라졌습니다. 반면 작은 결함 미탐은 덜 줄어서, 남은 미탐에서 차지하는 비중은 오히려 커졌습니다. 밝기가 튀는 정상의 오탐은 늘었는데, 대부분 식료품과 농산물입니다. 다른 오탐이 빠지면서 이상하게 생긴 정상이 남은 오탐 자리를 채운 것으로 봅니다.");
+}
+// ---------- 해석 2: 결함 유형별 미탐률
+{
+  const s = content("6. 해석·검증", "해석 2 · 결함 유형별: 남은 미탐은 '가늘고 작은' 결함에 몰린다", 5);
+  const T = D.dtype;
+  s.addChart(pres.charts.BAR, [{ name: "baseline", labels: T.labels.map((l, i) => `${l} (${T.n[i]})`), values: T.base },
+    { name: "현재", labels: T.labels.map((l, i) => `${l} (${T.n[i]})`), values: T.cur }],
+    { x: M - 0.1, y: 1.5, w: 7.05, h: 5.2, barDir: "bar", barGrouping: "clustered", chartColors: [HEX.accent3, HEX.accent1], valAxisHidden: true, valGridLine: { style: "none" },
+      catAxisOrientation: "maxMin", showValue: true, dataLabelFormatCode: "0%", dataLabelPosition: "outEnd", ...chartText,
+      catAxisLabelFontSize: 11, dataLabelFontSize: 9, valAxisLabelFormatCode: "0%", valAxisMaxVal: 0.6, showLegend: true, legendPos: "t",
+      showTitle: true, title: "결함 유형별 미탐률 (val 15장 이상, 괄호 = 장수, fold밖 공통 규칙)", titleFontSize: 12, titleColor: HEX.dk1,
+      objectName: nm("chart") });
+  const k = (l) => T.labels.indexOf(l);
+  const r = (l) => `${pct(T.base[k(l)])} → ${pct(T.cur[k(l)])}`;
+  const x = 7.65, w = W - M - x;
+  const cards = [
+    ["가장 많이 좋아짐", `protrusion ${r("protrusion")} · crack ${r("crack")}`, "튀어나옴·갈라짐 = 모양이 바뀌는 결함 → 넓은 결함·백본 처방이 겨눈 곳", C.accent1],
+    ["아직 가장 어려움", `spot ${r("spot")} · scratch ${r("scratch")}`, `scratch 는 남은 미탐 수도 가장 많음 (${T.missed[k("scratch")]}장). 면적 중앙값 1.3% 로 전체 불량(2.5%)의 절반`, C.accent4]];
+  cards.forEach(([h, v, d, col], i) => {
+    const y = 1.55 + i * 2.05;
+    card(s, x, y, w, 1.85);
+    text(s, h, { x: x + 0.25, y: y + 0.12, w: w - 0.5, h: 0.35, fontSize: 13, bold: true, color: col });
+    text(s, v, { x: x + 0.25, y: y + 0.5, w: w - 0.5, h: 0.45, fontSize: 15, bold: true });
+    text(s, d, { x: x + 0.25, y: y + 1.0, w: w - 0.5, h: 0.8, fontSize: 11.5, color: C.text2 });
+  });
+  text(s, "→ 결함 '종류'보다 '굵기·크기'가 미탐을 가른다. 다음 해법은 새 특징이 아니라 해상도 (원인 5)",
+    { x, y: 5.75, w, h: 0.95, fontSize: 13, bold: true, color: C.text2 });
+  s.addNotes("같은 미탐을 결함 유형별로 나눠 봤습니다. 튀어나옴과 갈라짐처럼 모양이 바뀌는 결함은 크게 좋아졌습니다. 반면 반점과 긁힘은 아직 가장 많이 놓칩니다. 특히 긁힘은 남은 미탐 수가 가장 많은데, 면적이 전체 불량의 절반 정도로 가늡니다. 그래서 남은 문제는 결함의 종류보다 굵기와 크기의 문제라고 판단했고, 다음 해법은 새로운 특징보다 해상도라고 봅니다.");
+}
+// ---------- 해석 3: 점수 분포와 F1 분해
+{
+  const s = content("6. 해석·검증", "해석 3 · AUROC 가 높아도 F1 이 낮은 이유: 임계값 근처의 꼬리", 5);
+  const H = D.hist;
+  const names = Object.keys(H.cats);
+  const cw = (W - 2 * M - 0.3) / 3;
+  names.forEach((c, i) => {
+    const h = H.cats[c];
+    s.addChart(pres.charts.BAR, [{ name: "정상", labels: H.labels, values: h.good }, { name: "불량", labels: H.labels, values: h.bad }],
+      { x: M + i * (cw + 0.15), y: 1.5, w: cw, h: 3.0, barDir: "col", barGrouping: "clustered", barGapWidthPct: 40,
+        chartColors: [HEX.accent3, HEX.accent4], ...chartText, catAxisLabelFontSize: 8, valAxisLabelFontSize: 8,
+        valAxisLabelFormatCode: "0%", valAxisMaxVal: 1, valAxisMajorUnit: 0.25, showLegend: false,
+        showTitle: true, titleFontSize: 10, titleColor: HEX.dk1,
+        title: `${c}   AUROC ${f3(h.AUROC)} · F1 ${f3(h.F1)} · 미탐 ${pct(h.miss)}`, objectName: nm("chart") });
+  });
+  text(s, `회색 = 정상, 주황 = 불량. 가로축 = 점수 / 임계값 (정상 점수의 ${Math.round(H.q * 100)}% 분위), 1.0 왼쪽 = 정상 판정. 세로축 = 그 집단 안의 비율`,
+    { x: M, y: 4.55, w: W - 2 * M, h: 0.3, fontSize: 10, color: C.accent3 });
+  const F = D.f1dec;
+  s.addChart(pres.charts.BAR, [{ name: "F1", labels: ["38개 평균"], values: [F.f1] }, { name: "규칙의 고정 오탐 비용", labels: ["38개 평균"], values: [F.rule] },
+    { name: "미탐 비용", labels: ["38개 평균"], values: [F.miss] }],
+    { x: M - 0.1, y: 4.95, w: 7.0, h: 1.75, barDir: "bar", barGrouping: "stacked", chartColors: [HEX.accent1, HEX.accent3, HEX.accent4],
+      showValue: true, dataLabelFormatCode: "0.000", dataLabelPosition: "ctr", ...chartText, dataLabelColor: "FFFFFF", valAxisMaxVal: 1,
+      valAxisHidden: true, catAxisHidden: true, showLegend: true, legendPos: "t", legendFontSize: 10, objectName: nm("chart") });
+  card(s, 7.3, 4.95, W - M - 7.3, 1.75);
+  text(s, `F1 이 1 에서 모자란 ${f3(F.rule + F.miss)} 중 ${f3(F.rule)} 는 다 맞혀도 남는 오탐(정상의 약 8%) 비용, ${f3(F.miss)} 가 미탐. ` +
+    "AUROC 는 순서만 보지만 F1 은 임계값 근처의 꼬리를 본다 → groc_02 는 불량의 절반이 0.8–1.0 에 걸림",
+    { x: 7.5, y: 5.0, w: W - M - 7.7, h: 1.65, fontSize: 12, bold: true, color: C.text2, valign: "middle" });
+  s.addNotes("왜 AUROC가 높아도 F1이 낮은지 점수 분포로 보겠습니다. 세 그래프는 점수를 임계값으로 나눈 값의 분포입니다. med_02는 정상과 불량이 완전히 갈라져 있습니다. elec_11과 groc_02는 순서로는 대체로 맞지만 불량 상당수가 임계값 바로 아래인 0.8에서 1 사이에 걸려 있어서 미탐이 됩니다. 아래 막대는 F1 손실을 나눈 것입니다. 정상의 약 8%를 오탐으로 받아들이는 규칙 때문에 다 맞혀도 남는 비용이 절반, 나머지 절반이 미탐입니다. 그래서 F1을 더 올리려면 임계값 근처의 꼬리를 줄여야 합니다.");
+}
+// ---------- 해석 4: AUPRO 와 결함 크기
+{
+  const s = content("6. 해석·검증", "해석 4 · AUPRO 가 낮은 이유: 넓은 결함을 일부만 칠한다", 5);
+  img(s, path.join(FIG, "interp_wide.png"), M, 1.5, 5.6, 5.2, "left");
+  const A = D.aupro_area;
+  const x = 6.5, w = W - M - x;
+  s.addChart(pres.charts.BAR, [{ name: "AUPRO", labels: A.labels.map((l, i) => `${l} (${A.n[i]}개)`), values: A.aupro }],
+    { x, y: 1.45, w: w * 0.55, h: 3.1, barDir: "col", chartColors: [HEX.accent5], showValue: true, dataLabelFormatCode: "0.000",
+      dataLabelPosition: "outEnd", ...chartText, catAxisLabelFontSize: 10, valAxisMinVal: 0.7, valAxisMaxVal: 1, valAxisMajorUnit: 0.1,
+      valAxisLabelFormatCode: "0.0", showLegend: false, showTitle: true, title: "결함 면적별 평균 AUPRO",
+      titleFontSize: 10, titleColor: HEX.dk1, objectName: nm("chart") });
+  const x2 = x + w * 0.58, w2 = w - w * 0.58;
+  [[`ρ = ${A.rho_area.toFixed(2)}`, "AUPRO ↔ 결함 면적"], [`ρ = ${A.rho_peak.toFixed(2)}`, "AUPRO ↔ 최고점이 결함 안"]].forEach(([b, l], i) => {
+    const y = 1.6 + i * 1.5;
+    card(s, x2, y, w2, 1.3);
+    text(s, b, { x: x2 + 0.15, y: y + 0.1, w: w2 - 0.3, h: 0.6, fontSize: 22, bold: true, color: i === 0 ? C.accent4 : C.accent3, valign: "middle" });
+    text(s, l, { x: x2 + 0.15, y: y + 0.75, w: w2 - 0.3, h: 0.45, fontSize: 11 });
+  });
+  const wd = (D.wide || [])[0] || {};
+  const lo = A.low[0];
+  card(s, x, 4.75, w, 1.95);
+  text(s, `${lo.category}: AUROC ${f3(lo.AUROC)} 인데 AUPRO ${f3(lo.AUPRO)}. 결함 면적 중앙값 ${lo.area}% (캡슐 전체가 'double cap').\n` +
+    `맵이 결함 안을 덮은 비율: 넓은 결함(≥20%) ${pct(wd.cover_big)}, 작은 결함(<5%) ${pct(wd.cover_small)}.\n` +
+    "→ 판정·위치는 맞고, 칠한 면적만 좁다. 단, med_04 는 넓은 결함도 99% 덮음 → 같은 이유가 아님",
+    { x: x + 0.2, y: 4.8, w: w - 0.4, h: 1.85, fontSize: 11.5, color: C.text2, valign: "middle" });
+  s.addNotes("AUPRO가 낮은 카테고리를 보면 모델이 엉뚱한 곳을 봐서일 것 같지만, 그렇지 않았습니다. 카테고리별 AUPRO는 결함 면적과 강하게 반대로 움직이고, 최고점이 결함 안에 있는지와는 거의 관계가 없습니다. med_08이 대표적입니다. AUROC는 1인데 AUPRO는 0.78입니다. 결함이 캡슐 전체라서, 맵은 이음매처럼 가장 이상한 부분만 칠하고 결함의 3분의 1 정도만 덮습니다. 판정과 위치는 맞고 칠한 면적만 좁은 것입니다. 다만 med_04는 넓은 결함도 거의 다 덮어서, 이 설명이 모든 카테고리에 맞지는 않습니다.");
+}
+{
+  const s = content("6. 해석·검증", "검증 1 · 점수를 올린 곳이 결함 위인가: 맵 최고점이 결함 안", 5);
   const p = D.peak_in;
   s.addChart(pres.charts.BAR, [{ name: "baseline", labels: DOMS.map((d) => DOMKO[d]), values: DOMS.map((d) => p.base[d]) },
     { name: "현재", labels: DOMS.map((d) => DOMKO[d]), values: DOMS.map((d) => p.cur[d]) }],
@@ -634,7 +755,7 @@ pres.addSection({ title: "6. 검증" });
   s.addNotes("검증 첫 번째, 점수가 오른 이유가 정말 결함을 보게 돼서인지 확인했습니다. 불량 사진에서 이상 맵의 최고점이 정답 결함 안에 있는 비율이 baseline보다 올랐습니다. 점수만 오른 게 아니라 위치도 맞아졌다는 뜻입니다.");
 }
 {
-  const s = content("6. 검증", "검증 2 · 지우면 점수가 떨어지나 (LIME): 맞힌 불량은 결함이 원인", 5);
+  const s = content("6. 해석·검증", "검증 2 · 지우면 점수가 떨어지나 (LIME): 맞힌 불량은 결함이 원인", 5);
   img(s, path.join(FIG1, "lime_tp.png"), M, 1.5, 8.6, 2.15, "left");
   img(s, path.join(FIG1, "lime_fn.png"), M, 4.2, 8.6, 2.15, "left");
   text(s, "맞힌 불량 (mech_01)", { x: M, y: 3.68, w: 6, h: 0.3, fontSize: 11, bold: true, color: C.accent1 });
@@ -650,7 +771,7 @@ pres.addSection({ title: "6. 검증" });
   s.addNotes("두 번째는 LIME입니다. 사진을 40개 조각으로 나누고, 조각을 정상 사진으로 채워 가며 점수가 얼마나 떨어지는지 봤습니다. 맞힌 불량의 93%에서 점수를 가장 많이 올린 조각이 결함이었습니다. 반면 놓친 불량은 23%뿐이었는데, 이건 모델이 엉뚱한 곳을 봐서가 아니라 결함 자체가 거의 신호를 내지 못했다는 뜻입니다.");
 }
 {
-  const s = content("6. 검증", "검증 3 · 백본 교체는 결함을 더 정확히 짚는다, 그리고 재현된다", 5);
+  const s = content("6. 해석·검증", "검증 3 · 백본 교체는 결함을 더 정확히 짚는다, 그리고 재현된다", 5);
   img(s, path.join(FIG1, "bb_anom.png"), M, 1.5, 7.6, 2.4, "left");
   img(s, path.join(FIG1, "bb_fp.png"), M, 4.3, 7.6, 2.4, "left");
   text(s, "med_03 불량 · 왼쪽 ResNet18 / 오른쪽 DINOv2", { x: M, y: 3.95, w: 7.6, h: 0.25, fontSize: 10, color: C.accent3 });
@@ -676,11 +797,12 @@ pres.addSection({ title: "결론" });
   s.addText("정리: 오류를 열어 보고, 원인으로 묶고, 숫자로 확인했다", { placeholder: "title" });
   const take = [["원인으로 묶기", "카테고리별 튜닝 대신 7가지 원인. 한 도메인의 처방을 다른 도메인에 옮겨 시험할 수 있었음"],
     ["우연 걸러내기", "50번 fold 재배정 + 채택 기준. 카테고리 최적 임계값 같은 '좋아 보이는 과적합'을 막음"],
+    ["남은 오류 해석", "남은 미탐은 가늘고 작은 결함에 몰림 · F1 손실의 절반은 규칙 비용 · 낮은 AUPRO 는 넓은 결함의 부분 칠함"],
     ["결함을 보는지 확인", "최고점 위치 · LIME · 재현성. 남은 미탐은 작은 결함과 agri·groc 의 구조적 한계"]];
   take.forEach(([h, b], i) => {
-    const y = 1.6 + i * 1.15;
-    dot(s, M, y + 0.05, String(i + 1), C.accent2, 0.5, 16);
-    text(s, h, { x: M + 0.75, y, w: 3.2, h: 0.55, fontSize: 18, bold: true, color: C.background1, valign: "middle" });
+    const y = 1.5 + i * 0.9;
+    dot(s, M, y + 0.12, String(i + 1), C.accent2, 0.5, 16);
+    text(s, h, { x: M + 0.75, y, w: 3.2, h: 0.75, fontSize: 18, bold: true, color: C.background1, valign: "middle" });
     text(s, b, { x: M + 4.0, y, w: 8.1, h: 0.75, fontSize: 14, color: C.background2, valign: "middle" });
   });
   text(s, "다음에 해 볼 것", { x: M, y: 5.15, w: 6, h: 0.4, fontSize: 16, bold: true, color: C.accent2 });
