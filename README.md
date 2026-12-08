@@ -4,6 +4,8 @@
 카테고리별 학습이기 때문에 분류기가 포함돼있습니다.
 채점 때 학습은 다시 돌리지 않으며, `load_model()` 은 `artifacts/` 의 배열만 읽습니다.
 dataset.zip 또는 dataset/은 Cybercampus의 용량 제한으로 인해 포함할 수 없었으므로 교수님께서 submission 폴더 내에 배치해주셔야 합니다.
+Cybercampus 의 파일당 1GB 제한 때문에 제출 파일을 `submission_1.zip`, `submission_2.zip`, `submission_3.zip` 으로 나눴습니다.
+**세 zip 을 모두 같은 곳에 풀면** `submission/` 폴더 하나로 합쳐집니다 (하나라도 빠지면 그 카테고리에서 `model.npz 가 없음` 오류가 납니다).
 
 ---
 
@@ -19,7 +21,7 @@ uv run python main.py eval --split test   # 채점자용 (비공개 test)
 ```
 
 
-`threshold.txt` 는 val 점수로 정한 값임 (아래 "val 사용"). 
+`threshold.txt` 는 val 점수로 정한 값임. val 은 임계값·옵션 선택에만 쓰고 메모리뱅크·판별기에는 넣지 않음.
 
 ### 사전 준비 (이미 폴더에 들어가 있음.)
 
