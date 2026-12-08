@@ -2,6 +2,7 @@
 """학습, 검사, 채점.
 
     python main.py train                       전체 카테고리를 학습해 artifacts/ 에 저장
+    python main.py router                      카테고리 판별기를 train 으로 만들어 artifacts/router.npz 에 저장
     python main.py check                       제출 형식 검사
     python main.py eval                        val 로 점수
     python main.py eval --limit 100            카테고리당 100장만, 빠르게
@@ -15,7 +16,7 @@
     from src import Dataset, load_model, predict
 
     cat = Dataset().category("agri_02")
-    res, maps, thr = predict(load_model("agri_02"), cat, "val")
+    res, maps, thr = predict(load_model(), cat, "val")      # 카테고리는 모델이 사진마다 판별
 """
 
 import argparse
@@ -27,7 +28,7 @@ from src.model import train
 
 def main():
     ap = argparse.ArgumentParser(description="학습, 검사, 채점")
-    ap.add_argument("command", choices=["train", "check", "eval", "baselines"])
+    ap.add_argument("command", choices=["train", "router", "check", "eval", "baselines"])
     ap.add_argument("--categories", nargs="+", help="대상 카테고리. 생략하면 전체")
     ap.add_argument("--split", default="val", choices=["val", "test"],
                     help="채점할 구간. 학생은 val, 채점자는 test")
@@ -45,6 +46,11 @@ def main():
             t0 = time.time()
             train(name, ds.category(name).images("train", args.limit))
             print(f"  {name:20} 학습·저장 {time.time() - t0:.0f}초", flush=True)
+    elif args.command == "router":
+        from src.router import Router
+        t0 = time.time()
+        Router().fit(Dataset(args.data)).save()
+        print(f"  판별기 저장 {time.time() - t0:.0f}초")
     elif args.command == "check":
         return check(cats, args.data)
     elif args.command == "eval":

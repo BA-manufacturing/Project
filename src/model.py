@@ -1,6 +1,7 @@
 """제출 파일. 사전학습 ResNet 특징 + 정상 패치 메모리뱅크 (PatchCore 를 단순화한 것).
 
-    load_model(category)    그 카테고리를 예측할 모델을 돌려줌
+    load_model(category)    채점용 모델. 카테고리는 쓰지 않고 사진마다 판별함 (src/router.py)
+    load_category_model(c)  그 카테고리 모델 하나
     Model.score_map(images) (n, 256, 256) 이상 맵. 클수록 이상
     Model.score(images)     (n,) 이미지 점수
     Model.threshold         판정 임계값. `team.py cv --save` 로 저장한 값이 있으면 읽음
@@ -76,6 +77,17 @@ BACKBONES = {
     "dino": (dino, dino_features, 0),            # 마지막 층 384. glob 도 같은 특징
     "dino_l8_12": (dino_hf, dino_blocks_features, 384),   # 8·12번째 블록 384+384. glob 은 12번째 블록만
 }
+
+
+_NETS = {}
+
+
+def shared_net(loader):
+    """사전학습 네트워크를 한 번만 불러 같은 것을 나눠 씀 (모델 여러 개를 함께 들고 있을 때 메모리 절약).
+    가중치는 고치지 않고 추론에만 쓰므로 결과는 따로 불렀을 때와 같음."""
+    if loader not in _NETS:
+        _NETS[loader] = loader()
+    return _NETS[loader]
 
 
 def foreground(images, thr, cell=8):
@@ -280,10 +292,10 @@ class Model:
         self.__dict__.update(self.cfg)
         self.w = None                                 # 뱅크 칸별 밀도 가중치 (density 를 쓸 때만)
         net, self.feat, self.l3 = BACKBONES[backbone]
-        self.net = net()
+        self.net = shared_net(net)
         if pad:
             self.feat = lambda net, x: padded(cnn_features, net, x, pad)
-        self.net2 = resnet() if glob_r18 else None
+        self.net2 = shared_net(resnet) if glob_r18 else None
 
     def fit(self, images):
         """정상 이미지 (n, 256, 256, 3) uint8 로 학습. 메모리 때문에 100장씩 나눠 처리함."""
@@ -550,10 +562,20 @@ def train(category, images):
     Model(**CONFIGS.get(category, {})).fit(images).save(ARTIFACTS / category)
 
 
-def load_model(category):
-    """그 카테고리를 예측할 모델을 돌려줌. 채점할 때 이 함수로 가져와 score_map 만 돌림."""
+def load_category_model(category):
+    """그 카테고리 모델 하나 (artifacts/<category>/). 점수 눈금과 임계값은 그 카테고리 것."""
     folder = ARTIFACTS / category
     if not (folder / "model.npz").exists():
         raise FileNotFoundError(f"{folder} 에 model.npz 가 없음. 먼저 학습할 것 "
                                 f"(python main.py train --categories {category})")
     return Model.load(folder)
+
+
+def load_model(category=None):
+    """채점용 모델. 채점 때는 카테고리가 주어지지 않으므로 인자는 쓰지 않음 (예전 호출과 맞추려고 남겨 둠).
+
+    사진마다 판별기(artifacts/router.npz)로 카테고리를 맞히고 그 카테고리 모델로 맵·점수를 냄.
+    점수·맵은 그 모델의 임계값으로 나눈 값이고 threshold 는 1.0 (src/router.py).
+    """
+    from .router import Routed
+    return Routed()

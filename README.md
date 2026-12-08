@@ -1,207 +1,149 @@
-# 제조 비전 이상탐지
+# 제조 비전 이상탐지 — 팀 제출본
 
-정상 이미지만으로 학습해서, 새 이미지가 불량인지 판정하고 결함 위치를 이상 맵으로 보여 주는 문제임.
-**학습 데이터에는 불량 이미지가 한 장도 없음.**
+정상 이미지만으로 학습한 패치 최근접 이웃 모델(PatchCore 를 단순화한 것)을 카테고리마다 하나씩 두고,
+**입력 사진의 카테고리는 판별기가 스스로 정함**. 채점 때 학습은 다시 돌리지 않으며,
+`load_model()` 은 `artifacts/` 의 배열만 읽음.
 
-| 내는 것 | 형식 |
+| 담당 | 카테고리 |
 |---|---|
-| 이상 맵 | 이미지마다 `(256, 256)`. 클수록 이상 |
-| 이미지 점수 | 이미지마다 숫자 하나. 클수록 이상 |
-| 판정 | 점수가 임계값 이상이면 불량 |
-
-채점은 38개 카테고리 전체로 함. 지표를 카테고리별로 계산한 뒤 평균함.
-
-학습 방식은 자유임. 전체를 섞어 학습해도 되고 카테고리별로 따로 학습해도 됨.
-
-일정, 제출 방법, 배점은 수업 공지를 따름.
+| 백지현 | agri_01~04, groc_01~03, med_01~05 |
+| 장서연 | elec_01~11, med_06·07, 카테고리 판별기, 임계값, 통합 |
+| 송유나 | mech_01~11, med_08·09 |
 
 ---
 
-## 시작
+## 실행 순서
 
 ```bash
-uv sync                                  # 가상환경과 패키지. uv.lock 이 생김
-unzip dataset.zip                        # dataset/ 이 생김
+uv sync                                   # pyproject.toml + uv.lock 그대로 설치 (torch 가 있어 첫 설치는 오래 걸림)
+unzip dataset.zip                         # dataset/ 이 생김. 다른 곳에 있으면 아래 명령에 --data <폴더>
 
-uv run python main.py train              # src/model.py 의 train() 으로 카테고리별 학습. 다른 방식이면 안 써도 됨
-uv run python main.py check              # 출력 규격 검사
-uv run python main.py eval               # val 점수
-uv run python main.py baselines          # 참고용 점수 (무작위, 평균 이미지 거리)
+uv run python main.py check               # 38개 카테고리 출력 규격 검사 (카테고리당 16장)
+uv run python main.py eval                # val 채점
+uv run python main.py eval --split test   # 채점자용 (비공개 test)
 ```
 
-torch 가 들어 있어 첫 설치는 오래 걸림.
+학습 결과는 모두 `artifacts/` 에 들어 있으므로 위 순서에 학습 단계는 없음.
+처음부터 다시 만들 때만 아래를 씀 (CPU 로 DINOv2 카테고리는 하나에 15분~2시간).
 
-실험할 때는 `--categories agri_01 mech_04` 로 몇 개만, `--limit 100` 으로 카테고리당 100장만 돌릴 수 있음.
-마지막에는 전체로 `train` 과 `check` 를 돌려 볼 것.
+```bash
+uv run python main.py train               # 카테고리별 모델 -> artifacts/<카테고리>/model.npz (train 만 사용)
+uv run python main.py router              # 카테고리 판별기 -> artifacts/router.npz (train 만 사용)
+uv run python main.py eval --out scores.csv
+uv run python team.py cv scores.csv --save   # val 로 임계값을 정해 artifacts/<카테고리>/threshold.txt
+```
+
+### 사전 준비
+
+- **백본 가중치는 `artifacts/` 에 들어 있음**. 인터넷 없이 돌아감.
+
+  | 파일 | 내용 | 쓰는 곳 |
+  |---|---|---|
+  | `artifacts/resnet18.pt` | torchvision ResNet18 ImageNet 가중치 (`state_dict`) | resnet18 백본, 판별기 |
+  | `artifacts/dinov2_vits14.pt` | timm `vit_small_patch14_dinov2` 가중치 (`state_dict`) | `backbone="dino"` |
+  | `artifacts/dinov2_small/` | Hugging Face `facebook/dinov2-small` (`config.json`, `model.safetensors`) | `backbone="dino_l8_12"`, 판별기 |
+
+  파일이 없을 때만 첫 실행에서 내려받아 같은 자리에 저장함 (`src/features/backbone.py`).
+- **특징 캐시는 필요 없음**. `runs/`, `features/` 는 실험용 캐시이고 제출본에 없음. 채점은 사진에서 바로 특징을 뽑음.
+- 사용 패키지는 모두 `pyproject.toml` 과 `uv.lock` 에 있음 (numpy, scipy, scikit-learn, pandas, pillow, torch, torchvision, timm, transformers 등).
+
+---
 
 ## 구조
 
 ```
-main.py                 학습, 검사, 채점
+main.py                 train / router / check / eval / baselines
+team.py                 5-fold 임계값 규칙 비교, 최종 점수 추정, threshold.txt 저장
+diagnose.py             카테고리별 오류 진단
+folds.csv               val 5-fold 배정 (임계값·옵션 고르기용)
 src/
-  model.py                제출 파일. 여기를 채우면 됨
-  data.py                 데이터 읽기
-  schema.py               맵과 점수의 형식 검사
-  metrics.py              지표
-  evaluate.py             예측, 임계값, 채점
-  explain.py              해석 도구 (occlusion, 비슷한 정상 이미지, 시각화)
-  paths.py                폴더 위치
-  features/
-    patches.py              칸별 색·질감 특징, 맵 업샘플
-    backbone.py             사전학습 ResNet 특징
-example/
-  1_eda.ipynb             데이터 살펴보기
-  2_modeling.ipynb        모델 만들기
-  sample_model.py         완성된 모델 예시
-dataset/                데이터
-artifacts/              학습 결과
+  model.py                모델 (Model), 카테고리별 옵션 CONFIGS, load_model
+  router.py               카테고리 판별기 (Router), 판별 후 카테고리 모델을 부르는 Routed
+  features/               백본 (ResNet18, DINOv2), 칸 특징, 업샘플·블러
+  data.py schema.py metrics.py evaluate.py explain.py paths.py
+example/                실험 스크립트와 노트북 (옵션 근거). 채점에는 쓰지 않음
+artifacts/
+  <카테고리>/model.npz      카테고리 모델 (38개)
+  <카테고리>/threshold.txt  임계값
+  router.npz              카테고리 판별기
+  resnet18.pt, dinov2_vits14.pt, dinov2_small/   백본 가중치
+발표자료.pdf
 ```
 
 ---
 
-## 지켜야 할 것
+## 모델
 
-```python
-# src/model.py
-def load_model(category): ...         # 그 카테고리를 예측할 모델을 돌려줌
-class Model:
-    def score_map(self, images): ...  # (n, 256, 256, 3) uint8 -> (n, 256, 256)
-    def score(self, images): ...      # (선택) (n,). 없으면 맵의 최댓값
-    threshold = ...                   # (선택) 판정 임계값. 없으면 val 정상 점수의 상위 1%
-```
+모델 코드는 전 카테고리 공통(`src/model.py` 의 `Model`)이고, 카테고리마다 다른 것은 `CONFIGS` 의 옵션뿐임.
 
-학습 방법이나 위치에는 제약이 없음. 결과를 `artifacts/` 에 저장해 두고 `load_model()` 에서
-읽기만 하면 됨. 전체로 학습한 모델 하나를 쓴다면 `category` 는 무시하고 같은 모델을 돌려주면 됨.
-채점할 때는 학습을 다시 돌리지 않음.
+1. 사전학습 백본으로 사진을 32x32 칸 특징으로 바꿈
+   (`resnet18` layer2+3 / `dino` DINOv2 마지막 층 / `dino_l8_12` DINOv2 8·12번째 블록).
+2. train 정상 칸 특징을 메모리뱅크로 저장. 칸마다 뱅크에서 가장 가까운 정상 칸까지 거리가 그 칸의 이상 정도.
+3. 전경 마스크 밖은 0, 256x256 으로 키우고 블러한 것이 이상 맵. 맵 상위 `top` 비율의 평균이 이미지 점수.
+4. 카테고리별 옵션: `glob`·`glob_r18` (사진 전체 특징 거리), `color`·`color_k` (색 거리), `depth` (테두리 보정),
+   `hires`, `pad`, `border`, `density` (국소 밀도 정규화), `view_k` (방향별 눈금), `coreset`, `aug`.
+   각 옵션의 뜻과 근거는 `src/model.py` 의 `Model` 설명과 `CONFIGS` 주석에 있음.
 
-클래스를 통째로 pickle 하지 말고 배열이나 `state_dict` 만 저장할 것. 노트북에서 정의한 클래스는 다른 곳에서
-읽을 때 깨짐.
+### 카테고리 판별 (`src/router.py`)
 
-완성된 예시가 `example/sample_model.py` 에 있음. 클래스 이름을 `Model` 로, import 를
-`from .features import ...` 로 바꿔 `src/model.py` 에 붙이면 됨.
+채점 때는 카테고리가 주어지지 않으므로 `load_model()` 은 카테고리 인자를 쓰지 않고, 사진마다 카테고리를 판별함.
 
-### 출력 규격
-
-| | 규칙 |
-|---|---|
-| 입력 | 항상 `(n, 256, 256, 3)` uint8 원본 이미지. 전처리는 모델 안에서 |
-| `score_map` | `(n, 256, 256)`, NaN·inf 없음. 특징 격자를 **원본 해상도로 키워서** 돌려줄 것 |
-| `score` | `(n,)`, NaN·inf 없음 |
-| `threshold` | 유한한 실수 |
-
-### 데이터 사용
-
-- **train 정상 이미지만으로 학습함.** 정상 이미지에 가짜 결함을 합성해 쓰는 것은 괜찮음.
-- **val 은 학습에 쓰지 않음.** 정상이든 불량이든 가중치나 메모리뱅크에 넣으면 안 됨.
-  하이퍼파라미터와 임계값을 정하고 해석을 검증하는 데만 씀.
-- 라이브러리는 자유임. 추가한 패키지는 `pyproject.toml` 과 `uv.lock` 에 넣을 것.
+- 사진 한 장을 요약 특징 세 개로 바꿈: ResNet18 layer2·3·4 격자 평균, DINOv2-S (224 입력) CLS 토큰,
+  전경 칸 RGB 히스토그램 (4x4x4).
+- 특징마다 train 기준으로 표준화·L2 정규화 → 기준 사진(카테고리당 train 300장, 전부 정상)과 코사인 유사도 →
+  가까운 10장의 가중 투표로 카테고리 확률 → 세 확률의 평균이 가장 높은 카테고리.
+- 그 카테고리 모델로 맵과 점수를 내고, **그 모델의 임계값으로 나눔**. 여러 모델의 점수 눈금이 다르기 때문이며,
+  나눈 값이 1 이상이면 불량이므로 `Routed.threshold = 1.0`. 카테고리를 맞게 고른 사진은 나누기 전과 순위·판정이 같음.
+- 판별 방법은 val 로 골랐음 (`example/exp_catcls.py`). val 4,437장 정확도 0.9815 (정상 0.994, 불량 0.956).
+  틀린 82장은 대부분 서로 닮은 카테고리 사이 (agri_03, med_04↔med_07, groc_01).
 
 ---
 
-## 예측과 채점
+## 전처리
 
-```python
-from src import Dataset, load_model, predict, evaluate
-
-cat = Dataset().category("agri_02")
-res, maps, thr = predict(load_model("agri_02"), cat, "val")    # 이미지 점수·판정, 맵, 임계값
-
-evaluate(["agri_01", "mech_04"], "val")                        # 카테고리마다 predict 돌리고 점수까지
-```
-
-`eval` 은 `predict` 를 카테고리마다 반복하고 정답과 맞춰 점수를 내는 게 전부임.
-결과는 `--out scores.csv`(이미지별 점수), `--table table.csv`(카테고리별 지표)로 저장할 수 있음.
-
----
-
-## 예제
-
-**`1_eda.ipynb`** — 데이터 살펴보기
-
-무엇이 들어 있는지, 결함 유형과 면적, 정상끼리 얼마나 다른지, 쓸 만한 신호가 있는지 확인함.
-
-**`2_modeling.ipynb`** — 모델 만들기
-
-1. 카테고리 하나 잡기
-2. 기준선 — 평균영상 거리
-3. 칸 단위 특징
-4. 패치 최근접 이웃
-5. 맵에서 이미지 점수 뽑기
-6. 전체로 돌려 보기 — 임계값, ROC, PRO 곡선, 사례 갤러리
-7. 맵이 결함을 제대로 짚었나
-8. 사전학습 CNN 특징
-9. `model.py` 채우기
-
----
-
-## 데이터
-
-```python
-from src import Dataset
-
-ds = Dataset()
-ds.categories            # 38개
-ds.domains               # {"agriculture": ["agri_01", ...], ...}
-
-cat = ds.category("agri_01")
-cat.train                # 정상만 (DataFrame)
-cat.val                  # 정상 + 불량
-cat.images("train")      # (n, 256, 256, 3) uint8
-cat.masks("val")         # (n, 256, 256) 0/1. 정상은 전부 0
-
-whole = ds.all()         # 카테고리 구분 없이 전체. 쓰는 법은 같음
-whole.train              # category 열로 어느 카테고리인지 알 수 있음
-for rows, x in whole.batches("train"): ...    # 배치로 읽기
-```
-
-전체 train 은 42,966장이라 `whole.images("train")` 으로 한 번에 올리면 메모리가 약 8GB 필요함.
-
-```
-dataset/
-  index.csv                                  이미지 목록. 한 줄이 한 장
-  <도메인>/<카테고리>/
-    train/good/0001.png                      학습용 정상
-    val/good/0001.png                        검증용 정상
-    val/<결함 유형>/0001.png                 검증용 불량
-    ground_truth/val/<결함 유형>/0001.png    정답 마스크 (같은 파일명)
-```
-
-`index.csv` 의 열은 `group`(도메인), `category`, `split`, `label`(good 또는 결함 유형), `path`, `mask_path`,
-`mask_area_pct`(결함 면적 %), `is_anomaly` 임.
-
-| 도메인 | 카테고리 | train | val 정상 | val 불량 |
-|---|---:|---:|---:|---:|
-| agriculture | 4 | 4,000 | 400 | 198 |
-| electronics | 11 | 13,490 | 685 | 338 |
-| groceries | 3 | 3,000 | 300 | 150 |
-| mechanics | 11 | 12,626 | 829 | 402 |
-| medicine | 9 | 9,850 | 756 | 379 |
-
-카테고리당 train 은 1,000~1,462장, val 불량은 9~52장임. val 불량이 적은 카테고리는 몇 장 맞히느냐에 따라
-점수가 크게 흔들림. 카테고리별 상세는 `1_eda.ipynb` 에 있음.
-
----
-
-## 평가
-
-| 지표 | 평가 대상 | 보는 것 |
+| 종류 | 무엇 | 어디에 |
 |---|---|---|
-| **AUROC** | 이미지 점수 | 정상과 불량을 얼마나 잘 가르는지 |
-| **F1** | 판정 | 임계값으로 판정했을 때 precision 과 recall 의 조화평균 |
-| **AUPRO** | 이상 맵 | 맵이 결함 영역을 얼마나 덮는지. 작은 결함도 같은 무게 |
+| **train 으로 계산해 저장** | 칸 특징 표준화 평균·표준편차 (`mu`, `sd`) | `model.npz` |
+| | 메모리뱅크 (`bank`), 사진 전체 특징 뱅크 (`gbank`, `gunit`) | `model.npz` |
+| | 옵션별 통계: 색 표준화·색 뱅크 (`cmu`, `csd`, `cbank`, `bcol`), 테두리 깊이별 정상 거리 (`prof`), 밀도 반경 (`r`), 방향 묶음 중심·눈금 (`vcent`, `vscale`), ResNet 보조 특징 (`mu2`, `sd2`, `gbank2`) | `model.npz` |
+| | 판별기: 특징별 평균·표준편차·정규화된 기준 특징, 기준 사진 라벨 | `router.npz` |
+| **사진마다 그때 계산** | ImageNet 평균·표준편차 정규화, DINOv2 입력 확대 (448 또는 224, bicubic) | `src/features/backbone.py` |
+| | 전경 마스크: 8픽셀 칸 평균 밝기 > `fg_thr`, 가장 큰 덩어리만, 한 칸 넓힘 | `src/model.py` `foreground` |
+| | 맵 업샘플 (32 → 256), 가우시안 블러 | `src/features/patches.py` |
 
-세 지표를 카테고리마다 계산하고, 지표별로 38개 카테고리의 평균을 냄.
-**최종 점수는 이 세 평균의 산술평균임.**
+모든 학습 통계는 train 정상 이미지만으로 계산함.
 
-```
-AUROC = 카테고리별 AUROC 의 평균    (F1, AUPRO 도 같음)
-최종 점수 = (AUROC + F1 + AUPRO) / 3
-```
+## val 사용
 
-임계값은 val 을 보고 정하면 됨. 모델에 `threshold` 를 넣어 두면 test 에도
-그 값을 그대로 씀.
+- **val 은 뱅크·가중치·판별기 기준 사진에 넣지 않음.** 위 표의 저장 값은 전부 train 에서 나옴.
+- val 은 옵션 고르기, 임계값 정하기 (`threshold.txt`), 판별 방법 고르기, 결과 해석 검증에만 씀.
+- 옵션과 임계값 규칙은 `folds.csv` 의 5-fold 로 확인함 (4조각으로 고르고 남은 1조각에서 잼). 임계값은 전 카테고리
+  공통 분위수 q (6개 카테고리는 카테고리별 최적)이고, 저장 값은 val 전체로 정함 (`team.py cv --save`).
 
-### 채점
+## 저장 형식
 
-- 채점은 배포하지 않은 비공개 test 로 하고, `main.py eval` 과 같은 코드로 점수를 냄.
-- 채점자가 학습한 모델과 추론 코드를 받아 직접 실행함.
+- `model.npz`, `router.npz` 는 `np.savez` 로 저장한 숫자·문자열 배열뿐임. 옵션은 JSON 문자열로 함께 저장해
+  불러올 때 같은 처리를 보장함. **클래스를 pickle 하지 않음** (`np.load` 기본값 `allow_pickle=False` 로 읽힘).
+- 백본 가중치는 `state_dict` / safetensors.
+- `threshold.txt` 는 숫자 하나.
+
+---
+
+## 결과 (val)
+
+최종 점수 = (fold 밖 F1 + AUROC + AUPRO) / 3. F1 은 각 사진을 그 사진이 빠진 4조각으로 정한 임계값으로 판정해 잼.
+38개 카테고리 평균.
+
+| | F1 | AUROC | AUPRO | 최종 |
+|---|---|---|---|---|
+| 처음 모델 (ResNet18, 기본 옵션, 기본 임계값) | 0.365 | 0.847 | 0.835 | 0.682 |
+| 카테고리를 알 때 | 0.880 | 0.971 | 0.920 | 0.924 |
+| 카테고리를 판별할 때 (제출본, 추정) | 0.879 | 0.970 | (≈0.920) | ≈0.923 |
+
+판별기의 영향 (val, `runs/routed_effect.csv`). 판별이 틀린 82장(정상 17장, 불량 65장)만 점수가 바뀌므로,
+그 사진들만 판별된 카테고리 모델로 다시 채점하고 나머지는 자기 모델 점수/임계값을 그대로 씀.
+
+- 38개 평균 AUROC −0.0008, F1 (저장한 임계값 기준) −0.0004. 영향은 12개 카테고리에만 있음.
+- 가장 손해: groc_01 (13장 틀림) AUROC 0.969 → 0.935, F1 0.893 → 0.860. elec_03 AUROC −0.004.
+- 오히려 오름: med_04 (17장이 다른 카테고리 모델로 감) AUROC 0.980 → 0.993, F1 0.916 → 0.935.
+- AUPRO 는 맵 전체가 필요해 다시 재지 않았음. 바뀌는 것은 틀린 82장의 맵뿐이라 위 표에는 판별 전 값을 적음.
