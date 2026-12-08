@@ -10,3 +10,5 @@ uv.lock
 runs/
 features/
 submission/
+*.pptx
+*.zip
