@@ -14,6 +14,12 @@
 
 ## 실행 순서
 
+제출 파일 하나가 1GB 를 넘을 수 없어서 zip 을 여러 개로 나눴음. **`submission_1.zip`, `submission_2.zip`, `submission_3.zip` 을
+모두 같은 곳에 풀면** `submission/` 폴더 하나로 합쳐짐 (모두 `submission/` 아래에 파일이 들어 있고 겹치는 파일은 없음).
+`submission_1.zip` 에 코드·README·PDF·백본 가중치·판별기와 카테고리 모델 일부, 나머지 zip 에 남은 카테고리 모델.
+하나라도 빠지면 그 카테고리에서 `model.npz 가 없음` 오류가 남.
+아래 명령은 `submission/` 안에서 실행함.
+
 ```bash
 uv sync                                   # pyproject.toml + uv.lock 그대로 설치 (torch 가 있어 첫 설치는 오래 걸림)
 unzip dataset.zip                         # dataset/ 이 생김. 다른 곳에 있으면 아래 명령에 --data <폴더>
