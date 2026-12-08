@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""제출 zip 만들기. 코드 + pyproject.toml + uv.lock + README.md + artifacts (+ 발표 PDF).
+"""제출 zip 만들기. 채점에 필요한 것만: main.py, src/, pyproject.toml, uv.lock, README.md, artifacts (+ 발표 PDF).
 
     python make_submission.py                       submission/submission.zip
     python make_submission.py --pdf 발표.pdf         PDF 를 zip 안에 발표자료.pdf 로 넣음
 
-넣지 않는 것: dataset/, runs/, features/ (실험 캐시), report/, .venv,
-artifacts/dinov2/ (옛 실험 출력, 채점에 안 씀), artifacts/example/.
+넣지 않는 것: 실험·팀 작업용 코드 (example/, team.py, diagnose.py, folds.csv, 이 파일), dataset/, runs/, features/,
+report/, .venv, artifacts/dinov2/ (옛 실험 출력), artifacts/example/.
 """
 
 import argparse
@@ -14,9 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TOP = "submission"
-FILES = ["README.md", "README_TEAM.md", "main.py", "team.py", "diagnose.py", "make_submission.py",
-         "folds.csv", "pyproject.toml", "uv.lock"]
-CODE_DIRS = {"src": ("*.py",), "example": ("*.py", "*.ipynb", "*.md", "*.ps1")}
+FILES = ["README.md", "main.py", "pyproject.toml", "uv.lock"]
+CODE_DIRS = {"src": ("*.py",)}
 WEIGHTS = ["router.npz", "resnet18.pt", "dinov2_vits14.pt", "dinov2_small"]
 STORED = {".npz", ".pt", ".safetensors"}           # 이미 압축이 안 되는 큰 파일은 그대로 넣음
 

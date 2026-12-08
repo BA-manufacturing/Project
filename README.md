@@ -29,9 +29,10 @@ uv run python main.py eval --split test   # 채점자용 (비공개 test)
 ```bash
 uv run python main.py train               # 카테고리별 모델 -> artifacts/<카테고리>/model.npz (train 만 사용)
 uv run python main.py router              # 카테고리 판별기 -> artifacts/router.npz (train 만 사용)
-uv run python main.py eval --out scores.csv
-uv run python team.py cv scores.csv --save   # val 로 임계값을 정해 artifacts/<카테고리>/threshold.txt
 ```
+
+`threshold.txt` 는 val 점수로 정한 값임 (아래 "val 사용"). 정하는 데 쓴 실험 스크립트(5-fold 비교)는 팀 저장소에만 있고
+제출본에는 채점에 필요한 파일만 넣었음.
 
 ### 사전 준비
 
@@ -53,15 +54,12 @@ uv run python team.py cv scores.csv --save   # val 로 임계값을 정해 artif
 
 ```
 main.py                 train / router / check / eval / baselines
-team.py                 5-fold 임계값 규칙 비교, 최종 점수 추정, threshold.txt 저장
-diagnose.py             카테고리별 오류 진단
-folds.csv               val 5-fold 배정 (임계값·옵션 고르기용)
 src/
   model.py                모델 (Model), 카테고리별 옵션 CONFIGS, load_model
   router.py               카테고리 판별기 (Router), 판별 후 카테고리 모델을 부르는 Routed
   features/               백본 (ResNet18, DINOv2), 칸 특징, 업샘플·블러
   data.py schema.py metrics.py evaluate.py explain.py paths.py
-example/                실험 스크립트와 노트북 (옵션 근거). 채점에는 쓰지 않음
+pyproject.toml, uv.lock 패키지
 artifacts/
   <카테고리>/model.npz      카테고리 모델 (38개)
   <카테고리>/threshold.txt  임계값
@@ -94,7 +92,7 @@ artifacts/
   가까운 10장의 가중 투표로 카테고리 확률 → 세 확률의 평균이 가장 높은 카테고리.
 - 그 카테고리 모델로 맵과 점수를 내고, **그 모델의 임계값으로 나눔**. 여러 모델의 점수 눈금이 다르기 때문이며,
   나눈 값이 1 이상이면 불량이므로 `Routed.threshold = 1.0`. 카테고리를 맞게 고른 사진은 나누기 전과 순위·판정이 같음.
-- 판별 방법은 val 로 골랐음 (`example/exp_catcls.py`). val 4,437장 정확도 0.9815 (정상 0.994, 불량 0.956).
+- 판별 방법은 val 로 골랐음. val 4,437장 정확도 0.9815 (정상 0.994, 불량 0.956).
   틀린 82장은 대부분 서로 닮은 카테고리 사이 (agri_03, med_04↔med_07, groc_01).
 
 ---
@@ -117,8 +115,8 @@ artifacts/
 
 - **val 은 뱅크·가중치·판별기 기준 사진에 넣지 않음.** 위 표의 저장 값은 전부 train 에서 나옴.
 - val 은 옵션 고르기, 임계값 정하기 (`threshold.txt`), 판별 방법 고르기, 결과 해석 검증에만 씀.
-- 옵션과 임계값 규칙은 `folds.csv` 의 5-fold 로 확인함 (4조각으로 고르고 남은 1조각에서 잼). 임계값은 전 카테고리
-  공통 분위수 q (6개 카테고리는 카테고리별 최적)이고, 저장 값은 val 전체로 정함 (`team.py cv --save`).
+- 옵션과 임계값 규칙은 val 을 5조각으로 나눠 확인함 (4조각으로 고르고 남은 1조각에서 잼). 임계값은 전 카테고리
+  공통 분위수 q (6개 카테고리는 카테고리별 최적)이고, 저장 값은 val 전체로 정함.
 
 ## 저장 형식
 
